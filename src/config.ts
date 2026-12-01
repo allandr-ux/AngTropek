@@ -7,11 +7,13 @@ export type ProviderId = 'gemini' | 'aistudio';
 
 export interface GatewayConfig {
   gatewayKeys: string[];
-  geminiApiKey?: string;
-  aistudioApiKey?: string;
+  geminiApiKeys: string[];
+  aistudioApiKeys: string[];
   geminiBaseUrl: string;
   geminiModels: string[];
   aistudioModels: string[];
+  geminiModelsOverride: boolean;
+  aistudioModelsOverride: boolean;
   port: number;
 }
 
@@ -31,19 +33,21 @@ function parseCommaList(value: string | undefined, fallback: string[] = []): str
   return items.length > 0 ? items : fallback;
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
-  // Support both GATEWAY_API_KEY (single or comma-separated) and GATEWAY_API_KEYS
-  const rawKeys = [env.GATEWAY_API_KEY, env.GATEWAY_API_KEYS]
-    .filter(Boolean)
-    .join(',');
+function combineKeys(...values: Array<string | undefined>): string[] {
+  const combined = values.filter(Boolean).join(',');
+  return Array.from(new Set(parseCommaList(combined)));
+}
 
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
   return {
-    gatewayKeys: parseCommaList(rawKeys),
-    geminiApiKey: env.GEMINI_API_KEY?.trim() || undefined,
-    aistudioApiKey: env.AISTUDIO_API_KEY?.trim() || undefined,
+    gatewayKeys: combineKeys(env.GATEWAY_API_KEY, env.GATEWAY_API_KEYS),
+    geminiApiKeys: combineKeys(env.GEMINI_API_KEY, env.GEMINI_API_KEYS),
+    aistudioApiKeys: combineKeys(env.AISTUDIO_API_KEY, env.AISTUDIO_API_KEYS),
     geminiBaseUrl: (env.GEMINI_BASE_URL?.trim() || 'https://generativelanguage.googleapis.com').replace(/\/+$/, ''),
     geminiModels: parseCommaList(env.GEMINI_MODELS, DEFAULT_MODELS),
     aistudioModels: parseCommaList(env.AISTUDIO_MODELS, DEFAULT_MODELS),
+    geminiModelsOverride: Boolean(env.GEMINI_MODELS?.trim()),
+    aistudioModelsOverride: Boolean(env.AISTUDIO_MODELS?.trim()),
     port: Number(env.PORT) || 3000,
   };
 }

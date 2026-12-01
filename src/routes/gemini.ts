@@ -5,7 +5,11 @@
 
 import { Hono, type Context } from 'hono';
 import type { GatewayConfig, ProviderId } from '../config.js';
-import { ProviderResolutionError, resolveProvider } from '../providers.js';
+import {
+  fetchWithQuotaFailover,
+  ProviderResolutionError,
+  resolveProvider,
+} from '../providers.js';
 
 export function registerGeminiRoutes(
   app: Hono,
@@ -38,19 +42,23 @@ export function registerGeminiRoutes(
 
     const upstreamUrl = `${resolved.baseUrl}/v1beta${upstreamPath}${search ? `?${search}` : ''}`;
 
-    const headers = new Headers();
-    const contentType = c.req.header('content-type');
-    if (contentType) headers.set('content-type', contentType);
-    headers.set('x-goog-api-key', resolved.apiKey);
-
     const method = c.req.method;
     const hasBody = method !== 'GET' && method !== 'HEAD';
     const body = hasBody ? await c.req.arrayBuffer() : undefined;
+    const contentType = c.req.header('content-type');
 
-    const upstreamRes = await fetch(upstreamUrl, {
-      method,
-      headers,
-      body,
+    const upstreamRes = await fetchWithQuotaFailover(resolved.apiKeys, (apiKey) => {
+      const headers = new Headers();
+      if (contentType) headers.set('content-type', contentType);
+      headers.set('x-goog-api-key', apiKey);
+      return {
+        url: upstreamUrl,
+        init: {
+          method,
+          headers,
+          body,
+        },
+      };
     });
 
     const resHeaders = new Headers(upstreamRes.headers);

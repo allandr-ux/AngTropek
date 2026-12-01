@@ -6,7 +6,11 @@
 
 import { Hono, type Context } from 'hono';
 import type { GatewayConfig, ProviderId } from '../config.js';
-import { ProviderResolutionError, resolveProvider } from '../providers.js';
+import {
+  fetchWithQuotaFailover,
+  ProviderResolutionError,
+  resolveProvider,
+} from '../providers.js';
 
 export function registerOpenAIRoutes(
   app: Hono,
@@ -57,14 +61,18 @@ export function registerOpenAIRoutes(
     };
 
     const upstreamUrl = `${resolved.baseUrl}/v1beta/openai/${upstreamSubpath}`;
-    const upstreamRes = await fetch(upstreamUrl, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${resolved.apiKey}`,
+    const serializedBody = JSON.stringify(rewrittenBody);
+    const upstreamRes = await fetchWithQuotaFailover(resolved.apiKeys, (apiKey) => ({
+      url: upstreamUrl,
+      init: {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${apiKey}`,
+        },
+        body: serializedBody,
       },
-      body: JSON.stringify(rewrittenBody),
-    });
+    }));
 
     const headers = new Headers(upstreamRes.headers);
     headers.delete('content-encoding');

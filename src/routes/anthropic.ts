@@ -5,7 +5,11 @@
 
 import { Hono, type Context } from 'hono';
 import type { GatewayConfig, ProviderId } from '../config.js';
-import { ProviderResolutionError, resolveProvider } from '../providers.js';
+import {
+  fetchWithQuotaFailover,
+  ProviderResolutionError,
+  resolveProvider,
+} from '../providers.js';
 import {
   anthropicToGeminiRequest,
   createGeminiToAnthropicStream,
@@ -64,14 +68,17 @@ export function registerAnthropicRoutes(
     const upstreamUrl = `${resolved.baseUrl}/v1beta/models/${encodeURIComponent(resolved.upstreamModel)}:${action}`;
     const geminiPayload = anthropicToGeminiRequest(body);
 
-    const upstreamRes = await fetch(upstreamUrl, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-goog-api-key': resolved.apiKey,
+    const upstreamRes = await fetchWithQuotaFailover(resolved.apiKeys, (apiKey) => ({
+      url: upstreamUrl,
+      init: {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify(geminiPayload),
       },
-      body: JSON.stringify(geminiPayload),
-    });
+    }));
 
     if (!upstreamRes.ok) {
       const errText = await upstreamRes.text();
@@ -131,19 +138,22 @@ export function registerAnthropicRoutes(
       });
       const geminiPayload = anthropicToGeminiRequest(body);
       const upstreamUrl = `${resolved.baseUrl}/v1beta/models/${encodeURIComponent(resolved.upstreamModel)}:countTokens`;
-      const res = await fetch(upstreamUrl, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-goog-api-key': resolved.apiKey,
+      const res = await fetchWithQuotaFailover(resolved.apiKeys, (apiKey) => ({
+        url: upstreamUrl,
+        init: {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            contents: geminiPayload.contents,
+            ...(geminiPayload.systemInstruction
+              ? { systemInstruction: geminiPayload.systemInstruction }
+              : {}),
+          }),
         },
-        body: JSON.stringify({
-          contents: geminiPayload.contents,
-          ...(geminiPayload.systemInstruction
-            ? { systemInstruction: geminiPayload.systemInstruction }
-            : {}),
-        }),
-      });
+      }));
 
       if (res.ok) {
         const data = (await res.json()) as { totalTokens?: number };

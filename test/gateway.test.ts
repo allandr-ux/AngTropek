@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createApp } from '../src/app.js';
 import type { GatewayConfig } from '../src/config.js';
 import { resolveProvider, ProviderResolutionError } from '../src/providers.js';
+import { clearModelsCache } from '../src/routes/models.js';
 import {
   anthropicToGeminiRequest,
   createGeminiToAnthropicStream,
@@ -13,18 +14,20 @@ import {
 function makeConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
   return {
     gatewayKeys: ['gw-test-secret'],
-    geminiApiKey: 'gemini-key-123',
-    aistudioApiKey: 'aistudio-key-456',
+    geminiApiKeys: ['gemini-key-123'],
+    aistudioApiKeys: ['aistudio-key-456'],
     geminiBaseUrl: 'https://generativelanguage.googleapis.com',
     geminiModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
     aistudioModels: ['gemini-2.5-flash'],
+    geminiModelsOverride: true,
+    aistudioModelsOverride: true,
     port: 3000,
     ...overrides,
   };
 }
 
 test('health endpoint is unauthenticated and reports configured providers', async () => {
-  const app = createApp(() => makeConfig({ aistudioApiKey: undefined }));
+  const app = createApp(() => makeConfig({ aistudioApiKeys: [] }));
   const res = await app.request('/health');
   assert.equal(res.status, 200);
   const body = await res.json();
@@ -91,12 +94,12 @@ test('resolveProvider enforces strict quota separation and rejects mismatches', 
 
   const g = resolveProvider(cfg, { model: 'gemini/gemini-2.5-pro' });
   assert.equal(g.provider, 'gemini');
-  assert.equal(g.apiKey, 'gemini-key-123');
+  assert.deepEqual(g.apiKeys, ['gemini-key-123']);
   assert.equal(g.upstreamModel, 'gemini-2.5-pro');
 
   const a = resolveProvider(cfg, { model: 'aistudio/gemini-2.5-flash' });
   assert.equal(a.provider, 'aistudio');
-  assert.equal(a.apiKey, 'aistudio-key-456');
+  assert.deepEqual(a.apiKeys, ['aistudio-key-456']);
   assert.equal(a.upstreamModel, 'gemini-2.5-flash');
 
   assert.throws(
@@ -327,6 +330,106 @@ test('routes /v1/messages, /v1/chat/completions, and /aistudio/v1beta/* to corre
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
     );
   } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('fails over to next key within the same provider on HTTP 429', async () => {
+  const attemptedKeys: string[] = [];
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const key = new Headers(init?.headers).get('x-goog-api-key') ?? '';
+    attemptedKeys.push(key);
+
+    if (key === 'aistudio-key-1') {
+      return new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), {
+        status: 429,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'Recovered on key 2' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 4 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const app = createApp(() =>
+      makeConfig({
+        aistudioApiKeys: ['aistudio-key-1', 'aistudio-key-2'],
+      }),
+    );
+
+    const res = await app.request('/v1/messages', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': 'gw-test-secret',
+      },
+      body: JSON.stringify({
+        model: 'aistudio/gemini-2.5-flash',
+        max_tokens: 64,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(attemptedKeys, ['aistudio-key-1', 'aistudio-key-2']);
+    const json = (await res.json()) as { content: Array<{ text: string }> };
+    assert.equal(json.content[0].text, 'Recovered on key 2');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('fetches live models from Google /v1beta/models when override is not set', async () => {
+  clearModelsCache();
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async () => {
+    return new Response(
+      JSON.stringify({
+        models: [
+          {
+            name: 'models/gemini-2.5-pro',
+            displayName: 'Gemini 2.5 Pro',
+            supportedGenerationMethods: ['generateContent', 'countTokens'],
+          },
+          {
+            name: 'models/text-embedding-004',
+            displayName: 'Text Embedding 004',
+            supportedGenerationMethods: ['embedContent'],
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const app = createApp(() =>
+      makeConfig({
+        aistudioApiKeys: [],
+        geminiModelsOverride: false,
+      }),
+    );
+
+    const res = await app.request('/v1/models', {
+      headers: { authorization: 'Bearer gw-test-secret' },
+    });
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as { data: Array<{ id: string }> };
+    assert.deepEqual(
+      json.data.map((m) => m.id),
+      ['gemini/gemini-2.5-pro'],
+    );
+  } finally {
+    clearModelsCache();
     globalThis.fetch = originalFetch;
   }
 });

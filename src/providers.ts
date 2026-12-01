@@ -1,14 +1,14 @@
 /**
- * Provider and quota resolution.
+ * Provider and quota resolution with per-provider multi-key 429 failover.
  * Keeps Google Gemini (GEMINI_API_KEY) and Google AI Studio (AISTUDIO_API_KEY)
- * strictly separated so each maintains its own quota.
+ * strictly separated so each maintains its own quota pool.
  */
 
 import type { GatewayConfig, ProviderId } from './config.js';
 
 export interface ResolvedProvider {
   provider: ProviderId;
-  apiKey: string;
+  apiKeys: string[];
   upstreamModel: string;
   baseUrl: string;
 }
@@ -48,7 +48,7 @@ export function parseModelPrefix(model: string): {
 }
 
 /**
- * Resolves which provider key to use based on an explicit route provider
+ * Resolves which provider key pool to use based on an explicit route provider
  * (e.g., /aistudio/...) or model prefix (e.g., aistudio/gemini-2.5-flash).
  */
 export function resolveProvider(
@@ -79,9 +79,9 @@ export function resolveProvider(
 
   if (!targetProvider) {
     // Default unprefixed requests to gemini if configured, otherwise aistudio
-    if (config.geminiApiKey) {
+    if (config.geminiApiKeys.length > 0) {
       targetProvider = 'gemini';
-    } else if (config.aistudioApiKey) {
+    } else if (config.aistudioApiKeys.length > 0) {
       targetProvider = 'aistudio';
     } else {
       throw new ProviderResolutionError(
@@ -92,10 +92,10 @@ export function resolveProvider(
     }
   }
 
-  const apiKey =
-    targetProvider === 'gemini' ? config.geminiApiKey : config.aistudioApiKey;
+  const apiKeys =
+    targetProvider === 'gemini' ? config.geminiApiKeys : config.aistudioApiKeys;
 
-  if (!apiKey) {
+  if (apiKeys.length === 0) {
     const envName =
       targetProvider === 'gemini' ? 'GEMINI_API_KEY' : 'AISTUDIO_API_KEY';
     throw new ProviderResolutionError(
@@ -107,8 +107,34 @@ export function resolveProvider(
 
   return {
     provider: targetProvider,
-    apiKey,
+    apiKeys,
     upstreamModel,
     baseUrl: config.geminiBaseUrl,
   };
+}
+
+/**
+ * Executes an upstream fetch across a provider's key pool, failing over
+ * to the next key in the same pool whenever upstream returns HTTP 429 (quota/rate limit).
+ */
+export async function fetchWithQuotaFailover(
+  apiKeys: string[],
+  makeRequest: (apiKey: string) => { url: string; init: RequestInit },
+): Promise<Response> {
+  let lastResponse: Response | undefined;
+
+  for (let i = 0; i < apiKeys.length; i += 1) {
+    const { url, init } = makeRequest(apiKeys[i]);
+    const res = await fetch(url, init);
+    lastResponse = res;
+
+    if (res.status !== 429 || i === apiKeys.length - 1) {
+      return res;
+    }
+
+    // Drain the 429 body before retrying with the next key
+    await res.body?.cancel().catch(() => undefined);
+  }
+
+  return lastResponse!;
 }

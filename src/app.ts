@@ -39,8 +39,8 @@ export function createApp(
     return c.json({
       status: 'ok',
       providers: {
-        gemini: Boolean(cfg.geminiApiKey),
-        aistudio: Boolean(cfg.aistudioApiKey),
+        gemini: cfg.geminiApiKeys.length > 0,
+        aistudio: cfg.aistudioApiKeys.length > 0,
       },
     });
   });

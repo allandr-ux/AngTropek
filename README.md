@@ -12,11 +12,11 @@ Supports:
 
 | Variable | Required | Description |
 | :--- | :--- | :--- |
-| `GATEWAY_API_KEY` | Yes | Single gateway key issued to your clients (comma-separated for rotation). |
-| `GEMINI_API_KEY` | Yes* | API key for your Google Gemini project quota. |
-| `AISTUDIO_API_KEY` | Yes* | API key for your separate Google AI Studio project quota. |
-| `GEMINI_MODELS` | No | Comma-separated model list for `gemini` (default: `gemini-2.5-pro,gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash`). |
-| `AISTUDIO_MODELS` | No | Comma-separated model list for `aistudio`. |
+| `GATEWAY_API_KEY` | Yes | Single gateway key issued to your clients (comma-separated for multiple keys). |
+| `GEMINI_API_KEY` | Yes* | Comma-separated API key(s) for your Google Gemini project quota (auto-failover on `429`). |
+| `AISTUDIO_API_KEY` | Yes* | Comma-separated API key(s) for your separate Google AI Studio project quota (auto-failover on `429`). |
+| `GEMINI_MODELS` | No | Optional override for `GET /v1/models`. When unset, `/v1/models` dynamically fetches all live `generateContent` models from Google. |
+| `AISTUDIO_MODELS` | No | Optional override for AI Studio models in `GET /v1/models`. |
 | `PORT` | No | Server port for local/Render (default: `3000`). |
 
 *\*At least one of `GEMINI_API_KEY` or `AISTUDIO_API_KEY` must be set.*
