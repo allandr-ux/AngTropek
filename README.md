@@ -15,14 +15,14 @@ npm link
 angtropek
 ```
 
-Open the local dashboard at **`http://localhost:20128`** to:
+Open the local dashboard at **`http://localhost:20129`** to:
 - Copy your auto-generated **Gateway API Key** (`angtropek key` also prints it)
 - Add, toggle, or remove **Gemini** and **AI Studio** API keys (stored in `~/.angtropek/config.json`)
 - Edit **Claude Desktop** model aliases (`claude-opus-*`, `claude-sonnet-*`, `claude-haiku-*`) and the `429` fallback chain
 - Watch **live request logs**, latencies, and `429` key cooldowns
 
 CLI commands:
-- `angtropek` or `angtropek start [--port 20128]` — start the gateway & dashboard
+- `angtropek` or `angtropek start [--port 20129]` — start the gateway & dashboard
 - `angtropek key` — print your gateway key
 - `angtropek path` — print your config file path
 
@@ -36,7 +36,7 @@ CLI commands:
 3. Set:
    - **Inference Provider:** `Gateway`
    - **Credential kind:** `Static API key`
-   - **Gateway base URL:** `http://localhost:20128/gemini` *(or `/aistudio` for your AI Studio pool)*
+   - **Gateway base URL:** `http://localhost:20129/gemini` *(or `/aistudio` for your AI Studio pool)*
    - **Gateway API key:** *(copied from dashboard or `angtropek key`)*
    - **Gateway auth scheme:** `Bearer` or `x-api-key`
 4. Click **Test Connection** → **Apply Changes**, then restart Claude Desktop.
@@ -44,8 +44,8 @@ CLI commands:
 ### DeepSeek Harness (`dsh`) & Other IDEs
 1. **Settings** → **Models** → **Add a custom provider**.
 2. Base URL:
-   - **OpenAI Chat Completions:** `http://localhost:20128/v1`
-   - **Gemini API:** `http://localhost:20128/v1beta`
+   - **OpenAI Chat Completions:** `http://localhost:20129/v1`
+   - **Gemini API:** `http://localhost:20129/v1beta`
    *(Prefix with `/gemini` or `/aistudio` to pin a specific quota.)*
 3. Enter your Gateway API key and click **Fetch available models**.
 

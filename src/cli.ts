@@ -26,7 +26,7 @@ export function startGatewayServer(overridePort?: number): void {
   const port = overridePort ?? config.port;
   const app = createApp(() => loadConfig());
 
-  serve(
+  const server = serve(
     {
       fetch: app.fetch,
       port,
@@ -47,6 +47,16 @@ export function startGatewayServer(overridePort?: number): void {
       console.log('');
     },
   );
+
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(
+        `\nError: Port ${port} is already in use. Start with a different port:\n  npm start -- --port ${port + 1}\n  or: PORT=${port + 1} npm start\n`,
+      );
+      process.exit(1);
+    }
+    throw err;
+  });
 }
 
 const args = process.argv.slice(2);

@@ -41,7 +41,7 @@ export function getDefaultConfigPath(): string {
 function createDefaultStoredConfig(): StoredConfig {
   const generatedKey = `gw-${crypto.randomBytes(18).toString('hex')}`;
   return {
-    port: 20128,
+    port: 20129,
     gatewayKeys: [generatedKey],
     providers: {
       gemini: [],

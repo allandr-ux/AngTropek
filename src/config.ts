@@ -108,6 +108,6 @@ export function loadConfig(
         'gemini-2.5-flash-lite',
       ],
     ),
-    port: Number(env.PORT) || stored?.port || 20128,
+    port: Number(env.PORT) || stored?.port || 20129,
   };
 }
