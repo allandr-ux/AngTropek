@@ -183,7 +183,12 @@ test('anthropicToGeminiRequest converts system, tools, tool_use, and tool_result
   assert.equal(contents.length, 3);
   assert.deepEqual(contents[1], {
     role: 'model',
-    parts: [{ functionCall: { name: 'get_weather', args: { city: 'Tokyo' } } }],
+    parts: [
+      {
+        functionCall: { name: 'get_weather', args: { city: 'Tokyo' } },
+        thoughtSignature: 'skip_thought_signature_validator',
+      },
+    ],
   });
   assert.deepEqual(contents[2], {
     role: 'user',
@@ -222,6 +227,45 @@ test('geminiToAnthropicResponse translates text and tool calls', () => {
   assert.equal(content[0].type, 'thinking');
   assert.equal(content[1].type, 'tool_use');
   assert.equal(content[1].name, 'get_weather');
+});
+
+test('preserves Gemini thoughtSignature across tool_use round-trip', () => {
+  const anthropicRes = geminiToAnthropicResponse(
+    {
+      candidates: [
+        {
+          content: {
+            parts: [
+              {
+                functionCall: { name: 'Bash', args: { command: 'ls' } },
+                thoughtSignature: 'encrypted-sig-abc',
+              },
+            ],
+          },
+          finishReason: 'STOP',
+        },
+      ],
+    },
+    'claude-sonnet-4-5',
+  );
+
+  const toolBlock = (anthropicRes.content as Array<{ id: string }>)[0];
+  const nextReq = anthropicToGeminiRequest({
+    model: 'claude-sonnet-4-5',
+    messages: [
+      { role: 'user', content: 'run ls' },
+      { role: 'assistant', content: anthropicRes.content as never },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: toolBlock.id, content: 'ok' }],
+      },
+    ],
+  });
+
+  const modelParts = (
+    nextReq.contents as Array<{ parts: Array<{ thoughtSignature?: string }> }>
+  )[1].parts;
+  assert.equal(modelParts[0].thoughtSignature, 'encrypted-sig-abc');
 });
 
 test('createGeminiToAnthropicStream converts Gemini SSE chunks to Anthropic SSE events', async () => {

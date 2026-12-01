@@ -82,9 +82,27 @@ export interface AnthropicMessagesRequest {
 interface GeminiPart {
   text?: string;
   thought?: boolean;
+  thoughtSignature?: string;
+  thought_signature?: string;
   inlineData?: { mimeType: string; data: string };
   functionCall?: { name: string; args?: Record<string, unknown> };
   functionResponse?: { name: string; response: Record<string, unknown> };
+}
+
+const SKIP_THOUGHT_SIGNATURE = 'skip_thought_signature_validator';
+const MAX_SIGNATURE_CACHE = 5000;
+const thoughtSignatureCache = new Map<string, string>();
+
+export function cacheThoughtSignature(toolUseId: string, signature: string): void {
+  if (thoughtSignatureCache.size >= MAX_SIGNATURE_CACHE) {
+    const oldestKey = thoughtSignatureCache.keys().next().value;
+    if (oldestKey) thoughtSignatureCache.delete(oldestKey);
+  }
+  thoughtSignatureCache.set(toolUseId, signature);
+}
+
+export function getCachedThoughtSignature(toolUseId: string): string | undefined {
+  return thoughtSignatureCache.get(toolUseId);
 }
 
 interface GeminiContent {
@@ -199,11 +217,14 @@ export function anthropicToGeminiRequest(
         } else if (block.type === 'tool_use') {
           const tu = block as AnthropicToolUseBlock;
           toolUseIdToName.set(tu.id, tu.name);
+          const thoughtSignature =
+            getCachedThoughtSignature(tu.id) ?? SKIP_THOUGHT_SIGNATURE;
           parts.push({
             functionCall: {
               name: tu.name,
               args: tu.input ?? {},
             },
+            thoughtSignature,
           });
         } else if (block.type === 'tool_result') {
           const tr = block as AnthropicToolResultBlock;
@@ -329,9 +350,14 @@ export function geminiToAnthropicResponse(
       content.push({ type: 'text', text: part.text });
     } else if (part.functionCall) {
       hasToolUse = true;
+      const toolId = `toolu_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`;
+      const sig = part.thoughtSignature ?? part.thought_signature;
+      if (sig) {
+        cacheThoughtSignature(toolId, sig);
+      }
       content.push({
         type: 'tool_use',
-        id: `toolu_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`,
+        id: toolId,
         name: part.functionCall.name,
         input: part.functionCall.args ?? {},
       });
@@ -491,6 +517,10 @@ export function createGeminiToAnthropicStream(
         closeActiveBlock(controller);
         blockIndex += 1;
         const toolId = `toolu_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`;
+        const sig = part.thoughtSignature ?? part.thought_signature;
+        if (sig) {
+          cacheThoughtSignature(toolId, sig);
+        }
 
         controller.enqueue(
           encoder.encode(
