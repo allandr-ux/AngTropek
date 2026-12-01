@@ -450,12 +450,19 @@ test('returns Anthropic model discovery schema with claude-* IDs when anthropic-
     last_id: string;
   };
   assert.equal(json.has_more, false);
-  assert.equal(json.first_id, 'claude-gemini-gemini-2.5-pro');
-  assert.equal(json.last_id, 'claude-aistudio-gemini-2.5-flash');
+  assert.equal(json.first_id, 'claude-opus-4-5');
+  assert.equal(json.last_id, 'claude-haiku-4-5');
   assert.equal(json.data[0].type, 'model');
-  assert.equal(json.data[0].created_at, '2025-01-01T00:00:00Z');
+  assert.equal(json.data[0].created_at, '2025-10-01T00:00:00Z');
 
-  const resolved = resolveProvider(makeConfig(), { model: 'claude-aistudio-gemini-2.5-flash' });
-  assert.equal(resolved.provider, 'aistudio');
-  assert.equal(resolved.upstreamModel, 'gemini-2.5-flash');
+  const resolvedPro = resolveProvider(makeConfig(), { model: 'claude-sonnet-4-5' });
+  assert.equal(resolvedPro.provider, 'gemini');
+  assert.equal(resolvedPro.upstreamModel, 'gemini-3.1-pro-preview');
+
+  const resolvedFlash = resolveProvider(makeConfig(), {
+    explicitProvider: 'aistudio',
+    model: 'claude-haiku-4-5',
+  });
+  assert.equal(resolvedFlash.provider, 'aistudio');
+  assert.equal(resolvedFlash.upstreamModel, 'gemini-2.5-flash');
 });

@@ -32,7 +32,10 @@ export function parseModelPrefix(model: string): {
   prefixedProvider?: ProviderId;
   upstreamModel: string;
 } {
-  const trimmed = model.trim();
+  let trimmed = model.trim();
+  if (trimmed.startsWith('anthropic/')) {
+    trimmed = trimmed.slice('anthropic/'.length);
+  }
   if (trimmed.startsWith('gemini/')) {
     return {
       prefixedProvider: 'gemini',
@@ -45,23 +48,11 @@ export function parseModelPrefix(model: string): {
       upstreamModel: trimmed.slice('aistudio/'.length),
     };
   }
-  if (trimmed.startsWith('claude-gemini-')) {
-    return {
-      prefixedProvider: 'gemini',
-      upstreamModel: trimmed.slice('claude-gemini-'.length),
-    };
-  }
-  if (trimmed.startsWith('claude-aistudio-')) {
-    return {
-      prefixedProvider: 'aistudio',
-      upstreamModel: trimmed.slice('claude-aistudio-'.length),
-    };
-  }
   if (trimmed.startsWith('claude-')) {
     if (trimmed.includes('haiku')) {
       return { upstreamModel: 'gemini-2.5-flash' };
     }
-    return { upstreamModel: 'gemini-2.5-pro' };
+    return { upstreamModel: 'gemini-3.1-pro-preview' };
   }
   return { upstreamModel: trimmed };
 }
