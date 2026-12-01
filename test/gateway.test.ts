@@ -17,10 +17,14 @@ function makeConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
     geminiApiKeys: ['gemini-key-123'],
     aistudioApiKeys: ['aistudio-key-456'],
     geminiBaseUrl: 'https://generativelanguage.googleapis.com',
-    geminiModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
-    aistudioModels: ['gemini-2.5-flash'],
+    geminiModels: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'],
+    aistudioModels: ['gemini-3.5-flash-lite'],
     geminiModelsOverride: true,
     aistudioModelsOverride: true,
+    claudeOpusModel: 'gemini-3.8-flash',
+    claudeSonnetModel: 'gemini-3.5-flash-lite',
+    claudeHaikuModel: 'gemini-2.5-flash-lite',
+    freeTierFallbackModels: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash-lite'],
     port: 3000,
     ...overrides,
   };
@@ -76,7 +80,7 @@ test('models endpoint separates gemini and aistudio quotas', async () => {
   const allJson = (await allRes.json()) as { data: Array<{ id: string }> };
   assert.deepEqual(
     allJson.data.map((m) => m.id),
-    ['gemini/gemini-2.5-pro', 'gemini/gemini-2.5-flash', 'aistudio/gemini-2.5-flash'],
+    ['gemini/gemini-3.5-flash-lite', 'gemini/gemini-3.8-flash', 'aistudio/gemini-3.5-flash-lite'],
   );
 
   const aistudioRes = await app.request('/aistudio/v1/models', {
@@ -85,7 +89,7 @@ test('models endpoint separates gemini and aistudio quotas', async () => {
   const aistudioJson = (await aistudioRes.json()) as { data: Array<{ id: string }> };
   assert.deepEqual(
     aistudioJson.data.map((m) => m.id),
-    ['gemini-2.5-flash'],
+    ['gemini-3.5-flash-lite'],
   );
 });
 
@@ -455,14 +459,61 @@ test('returns Anthropic model discovery schema with claude-* IDs when anthropic-
   assert.equal(json.data[0].type, 'model');
   assert.equal(json.data[0].created_at, '2025-10-01T00:00:00Z');
 
-  const resolvedPro = resolveProvider(makeConfig(), { model: 'claude-sonnet-4-5' });
-  assert.equal(resolvedPro.provider, 'gemini');
-  assert.equal(resolvedPro.upstreamModel, 'gemini-3.1-pro-preview');
+  const resolvedSonnet = resolveProvider(makeConfig(), { model: 'claude-sonnet-4-5' });
+  assert.equal(resolvedSonnet.provider, 'gemini');
+  assert.equal(resolvedSonnet.upstreamModel, 'gemini-3.5-flash-lite');
 
-  const resolvedFlash = resolveProvider(makeConfig(), {
+  const resolvedHaiku = resolveProvider(makeConfig(), {
     explicitProvider: 'aistudio',
     model: 'claude-haiku-4-5',
   });
-  assert.equal(resolvedFlash.provider, 'aistudio');
-  assert.equal(resolvedFlash.upstreamModel, 'gemini-2.5-flash');
+  assert.equal(resolvedHaiku.provider, 'aistudio');
+  assert.equal(resolvedHaiku.upstreamModel, 'gemini-2.5-flash-lite');
+});
+
+test('falls back to next free-tier model when Claude alias hits 429 across all keys', async () => {
+  const attemptedUrls: string[] = [];
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    attemptedUrls.push(url);
+
+    if (url.includes('gemini-3.5-flash-lite')) {
+      return new Response(JSON.stringify({ error: { message: 'Rate limited' } }), {
+        status: 429,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'Fallback succeeded' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 3 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const app = createApp(() => makeConfig());
+    const res = await app.request('/v1/messages', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': 'gw-test-secret',
+      },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-5',
+        max_tokens: 64,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-gateway-model'), 'gemini-3.8-flash');
+    assert.equal(attemptedUrls.length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

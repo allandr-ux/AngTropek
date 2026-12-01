@@ -47,9 +47,10 @@ export function registerAnthropicRoutes(
       );
     }
 
+    const config = getConfig();
     let resolved;
     try {
-      resolved = resolveProvider(getConfig(), {
+      resolved = resolveProvider(config, {
         explicitProvider,
         model: body.model,
       });
@@ -65,31 +66,47 @@ export function registerAnthropicRoutes(
 
     const isStream = Boolean(body.stream);
     const action = isStream ? 'streamGenerateContent?alt=sse' : 'generateContent';
-    const upstreamUrl = `${resolved.baseUrl}/v1beta/models/${encodeURIComponent(resolved.upstreamModel)}:${action}`;
-    const geminiPayload = anthropicToGeminiRequest(body);
+    const geminiPayload = JSON.stringify(anthropicToGeminiRequest(body));
 
-    const upstreamRes = await fetchWithQuotaFailover(resolved.apiKeys, (apiKey) => ({
-      url: upstreamUrl,
-      init: {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-goog-api-key': apiKey,
+    // For Claude Desktop aliases, fall back across free-tier models if all keys return 429 or 404
+    const candidateModels = resolved.isClaudeAlias
+      ? Array.from(new Set([resolved.upstreamModel, ...config.freeTierFallbackModels]))
+      : [resolved.upstreamModel];
+
+    let upstreamRes: Response | undefined;
+    let usedModel = resolved.upstreamModel;
+
+    for (const modelName of candidateModels) {
+      usedModel = modelName;
+      const upstreamUrl = `${resolved.baseUrl}/v1beta/models/${encodeURIComponent(modelName)}:${action}`;
+      upstreamRes = await fetchWithQuotaFailover(resolved.apiKeys, (apiKey) => ({
+        url: upstreamUrl,
+        init: {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: geminiPayload,
         },
-        body: JSON.stringify(geminiPayload),
-      },
-    }));
+      }));
 
-    if (!upstreamRes.ok) {
-      const errText = await upstreamRes.text();
+      if (upstreamRes.status !== 429 && upstreamRes.status !== 404) {
+        break;
+      }
+    }
+
+    if (!upstreamRes || !upstreamRes.ok) {
+      const status = upstreamRes?.status ?? 502;
+      const errText = upstreamRes ? await upstreamRes.text() : 'No upstream response';
       return c.json(
         {
           error: {
             type: 'api_error',
-            message: `Upstream ${resolved.provider} error (${upstreamRes.status}): ${errText}`,
+            message: `Upstream ${resolved.provider} error (${status}): ${errText}`,
           },
         },
-        upstreamRes.status as 400 | 401 | 403 | 404 | 429 | 500 | 502 | 503,
+        status as 400 | 401 | 403 | 404 | 429 | 500 | 502 | 503,
       );
     }
 
@@ -105,6 +122,7 @@ export function registerAnthropicRoutes(
           'cache-control': 'no-cache, no-transform',
           connection: 'keep-alive',
           'x-gateway-provider': resolved.provider,
+          'x-gateway-model': usedModel,
         },
       });
     }
@@ -113,6 +131,7 @@ export function registerAnthropicRoutes(
     const anthropicJson = geminiToAnthropicResponse(geminiJson, body.model);
     return c.json(anthropicJson, 200, {
       'x-gateway-provider': resolved.provider,
+      'x-gateway-model': usedModel,
     });
   };
 

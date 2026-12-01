@@ -14,12 +14,23 @@ export interface GatewayConfig {
   aistudioModels: string[];
   geminiModelsOverride: boolean;
   aistudioModelsOverride: boolean;
+  claudeOpusModel: string;
+  claudeSonnetModel: string;
+  claudeHaikuModel: string;
+  freeTierFallbackModels: string[];
   port: number;
 }
 
 const DEFAULT_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-2.5-flash-lite',
   'gemini-3.1-pro-preview',
-  'gemini-2.5-flash',
+];
+
+const DEFAULT_FREE_FALLBACK_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
   'gemini-2.5-flash-lite',
 ];
 
@@ -47,6 +58,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     aistudioModels: parseCommaList(env.AISTUDIO_MODELS, DEFAULT_MODELS),
     geminiModelsOverride: Boolean(env.GEMINI_MODELS?.trim()),
     aistudioModelsOverride: Boolean(env.AISTUDIO_MODELS?.trim()),
+    claudeOpusModel: env.CLAUDE_OPUS_MODEL?.trim() || 'gemini-3.8-flash',
+    claudeSonnetModel: env.CLAUDE_SONNET_MODEL?.trim() || 'gemini-3.5-flash-lite',
+    claudeHaikuModel: env.CLAUDE_HAIKU_MODEL?.trim() || 'gemini-2.5-flash-lite',
+    freeTierFallbackModels: parseCommaList(
+      env.FREE_TIER_FALLBACK_MODELS,
+      DEFAULT_FREE_FALLBACK_MODELS,
+    ),
     port: Number(env.PORT) || 3000,
   };
 }

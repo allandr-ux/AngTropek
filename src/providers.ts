@@ -10,6 +10,7 @@ export interface ResolvedProvider {
   provider: ProviderId;
   apiKeys: string[];
   upstreamModel: string;
+  isClaudeAlias: boolean;
   baseUrl: string;
 }
 
@@ -28,9 +29,16 @@ export class ProviderResolutionError extends Error {
  * Strips an optional `gemini/`, `aistudio/`, `claude-gemini-`, or `claude-aistudio-`
  * prefix from a model ID, and maps standard `claude-*` names to Gemini models.
  */
-export function parseModelPrefix(model: string): {
+export function parseModelPrefix(
+  model: string,
+  config?: Pick<
+    GatewayConfig,
+    'claudeOpusModel' | 'claudeSonnetModel' | 'claudeHaikuModel'
+  >,
+): {
   prefixedProvider?: ProviderId;
   upstreamModel: string;
+  isClaudeAlias: boolean;
 } {
   let trimmed = model.trim();
   if (trimmed.startsWith('anthropic/')) {
@@ -40,21 +48,35 @@ export function parseModelPrefix(model: string): {
     return {
       prefixedProvider: 'gemini',
       upstreamModel: trimmed.slice('gemini/'.length),
+      isClaudeAlias: false,
     };
   }
   if (trimmed.startsWith('aistudio/')) {
     return {
       prefixedProvider: 'aistudio',
       upstreamModel: trimmed.slice('aistudio/'.length),
+      isClaudeAlias: false,
     };
   }
   if (trimmed.startsWith('claude-')) {
     if (trimmed.includes('haiku')) {
-      return { upstreamModel: 'gemini-2.5-flash' };
+      return {
+        upstreamModel: config?.claudeHaikuModel ?? 'gemini-2.5-flash-lite',
+        isClaudeAlias: true,
+      };
     }
-    return { upstreamModel: 'gemini-3.1-pro-preview' };
+    if (trimmed.includes('opus')) {
+      return {
+        upstreamModel: config?.claudeOpusModel ?? 'gemini-3.8-flash',
+        isClaudeAlias: true,
+      };
+    }
+    return {
+      upstreamModel: config?.claudeSonnetModel ?? 'gemini-3.5-flash-lite',
+      isClaudeAlias: true,
+    };
   }
-  return { upstreamModel: trimmed };
+  return { upstreamModel: trimmed, isClaudeAlias: false };
 }
 
 /**
@@ -68,9 +90,9 @@ export function resolveProvider(
     model?: string;
   } = {},
 ): ResolvedProvider {
-  const { prefixedProvider, upstreamModel } = options.model
-    ? parseModelPrefix(options.model)
-    : { prefixedProvider: undefined, upstreamModel: '' };
+  const { prefixedProvider, upstreamModel, isClaudeAlias } = options.model
+    ? parseModelPrefix(options.model, config)
+    : { prefixedProvider: undefined, upstreamModel: '', isClaudeAlias: false };
 
   if (
     options.explicitProvider &&
@@ -119,6 +141,7 @@ export function resolveProvider(
     provider: targetProvider,
     apiKeys,
     upstreamModel,
+    isClaudeAlias,
     baseUrl: config.geminiBaseUrl,
   };
 }
