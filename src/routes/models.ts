@@ -158,29 +158,40 @@ function formatOpenAIModels(
 
 /**
  * Formats /v1/models using Anthropic's native schema (type, created_at, has_more, first_id, last_id)
- * with the real Gemini and AI Studio model IDs and display names.
+ * and standard claude-* model IDs, which Claude Desktop's Gateway discovery requires.
  */
-function formatAnthropicModels(
-  items: Array<{ provider: ProviderId; id: string; displayName: string }>,
-  scopedProvider?: ProviderId,
-): {
+function formatAnthropicModels(config: GatewayConfig): {
   data: AnthropicModelEntry[];
   has_more: boolean;
-  first_id: string | null;
-  last_id: string | null;
+  first_id: string;
+  last_id: string;
 } {
-  const data: AnthropicModelEntry[] = items.map((item) => ({
-    type: 'model',
-    id: scopedProvider ? item.id : `${item.provider}/${item.id}`,
-    display_name: `${item.provider === 'gemini' ? 'Gemini' : 'AI Studio'}: ${item.displayName}`,
-    created_at: '2025-10-01T00:00:00Z',
-  }));
+  const data: AnthropicModelEntry[] = [
+    {
+      type: 'model',
+      id: 'claude-opus-4-5',
+      display_name: `Claude Opus 4.5 (${config.claudeOpusModel})`,
+      created_at: '2025-10-01T00:00:00Z',
+    },
+    {
+      type: 'model',
+      id: 'claude-sonnet-4-5',
+      display_name: `Claude Sonnet 4.5 (${config.claudeSonnetModel})`,
+      created_at: '2025-10-01T00:00:00Z',
+    },
+    {
+      type: 'model',
+      id: 'claude-haiku-4-5',
+      display_name: `Claude Haiku 4.5 (${config.claudeHaikuModel})`,
+      created_at: '2025-10-01T00:00:00Z',
+    },
+  ];
 
   return {
     data,
     has_more: false,
-    first_id: data[0]?.id ?? null,
-    last_id: data[data.length - 1]?.id ?? null,
+    first_id: data[0].id,
+    last_id: data[data.length - 1].id,
   };
 }
 
@@ -192,13 +203,14 @@ export function registerModelsRoutes(
     c: { req: { header: (name: string) => string | undefined }; json: (data: unknown) => Response },
     scopedProvider?: ProviderId,
   ) => {
-    const items = await getProviderModelItems(getConfig(), scopedProvider);
+    const config = getConfig();
     const userAgent = c.req.header('user-agent') ?? '';
     const isAnthropicClient =
       Boolean(c.req.header('anthropic-version')) || /claude/i.test(userAgent);
     if (isAnthropicClient) {
-      return c.json(formatAnthropicModels(items, scopedProvider));
+      return c.json(formatAnthropicModels(config));
     }
+    const items = await getProviderModelItems(config, scopedProvider);
     return c.json(formatOpenAIModels(items, scopedProvider));
   };
 
