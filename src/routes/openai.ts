@@ -14,6 +14,48 @@ import {
   resolveProvider,
 } from '../providers.js';
 
+const ALLOWED_CHAT_FIELDS = new Set([
+  'model',
+  'messages',
+  'stream',
+  'stream_options',
+  'temperature',
+  'top_p',
+  'max_tokens',
+  'max_completion_tokens',
+  'stop',
+  'n',
+  'tools',
+  'tool_choice',
+  'response_format',
+  'reasoning_effort',
+  'seed',
+]);
+
+const ALLOWED_EMBEDDING_FIELDS = new Set([
+  'model',
+  'input',
+  'encoding_format',
+  'dimensions',
+]);
+
+function sanitizeOpenAIBody(
+  body: Record<string, unknown>,
+  subpath: string,
+  modelName: string,
+): Record<string, unknown> {
+  const allowed =
+    subpath === 'embeddings' ? ALLOWED_EMBEDDING_FIELDS : ALLOWED_CHAT_FIELDS;
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (allowed.has(key) && value !== undefined) {
+      cleaned[key] = value;
+    }
+  }
+  cleaned.model = modelName;
+  return cleaned;
+}
+
 export function registerOpenAIRoutes(
   app: Hono,
   getConfig: () => GatewayConfig,
@@ -71,10 +113,9 @@ export function registerOpenAIRoutes(
 
     for (const modelName of candidateModels) {
       usedModel = modelName;
-      const serializedBody = JSON.stringify({
-        ...body,
-        model: modelName,
-      });
+      const serializedBody = JSON.stringify(
+        sanitizeOpenAIBody(body, upstreamSubpath, modelName),
+      );
       const result = await fetchWithQuotaFailoverDetailed(
         resolved.apiKeys,
         (apiKey) => ({

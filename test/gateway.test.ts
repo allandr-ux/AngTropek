@@ -365,13 +365,18 @@ test('routes /v1/messages, /v1/chat/completions, and /aistudio/v1beta/* to corre
       },
       body: JSON.stringify({
         model: 'gemini/gemini-2.5-pro',
+        store: false,
+        metadata: { source: 'dsh' },
         messages: [{ role: 'user', content: 'hi' }],
       }),
     });
     assert.equal(oaRes.status, 200);
     assert.equal(oaRes.headers.get('x-gateway-provider'), 'gemini');
     assert.equal(calls[1].headers.get('authorization'), 'Bearer gemini-key-123');
-    assert.equal(JSON.parse(calls[1].body!).model, 'gemini-2.5-pro');
+    const forwardedOpenAI = JSON.parse(calls[1].body!) as Record<string, unknown>;
+    assert.equal(forwardedOpenAI.model, 'gemini-2.5-pro');
+    assert.equal('store' in forwardedOpenAI, false);
+    assert.equal('metadata' in forwardedOpenAI, false);
 
     // 3. Native Gemini /aistudio/v1beta/* passthrough strips ?key=
     const gemRes = await app.request(
