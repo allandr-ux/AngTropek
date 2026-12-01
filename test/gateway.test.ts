@@ -1,0 +1,332 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createApp } from '../src/app.js';
+import type { GatewayConfig } from '../src/config.js';
+import { resolveProvider, ProviderResolutionError } from '../src/providers.js';
+import {
+  anthropicToGeminiRequest,
+  createGeminiToAnthropicStream,
+  geminiToAnthropicResponse,
+  sanitizeSchemaForGemini,
+} from '../src/translators/anthropicToGemini.js';
+
+function makeConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
+  return {
+    gatewayKeys: ['gw-test-secret'],
+    geminiApiKey: 'gemini-key-123',
+    aistudioApiKey: 'aistudio-key-456',
+    geminiBaseUrl: 'https://generativelanguage.googleapis.com',
+    geminiModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+    aistudioModels: ['gemini-2.5-flash'],
+    port: 3000,
+    ...overrides,
+  };
+}
+
+test('health endpoint is unauthenticated and reports configured providers', async () => {
+  const app = createApp(() => makeConfig({ aistudioApiKey: undefined }));
+  const res = await app.request('/health');
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body, {
+    status: 'ok',
+    providers: { gemini: true, aistudio: false },
+  });
+});
+
+test('auth middleware rejects invalid keys and accepts Bearer, x-api-key, x-goog-api-key, and ?key=', async () => {
+  const app = createApp(() => makeConfig());
+
+  const unauth = await app.request('/v1/models');
+  assert.equal(unauth.status, 401);
+
+  const bad = await app.request('/v1/models', {
+    headers: { authorization: 'Bearer wrong' },
+  });
+  assert.equal(bad.status, 401);
+
+  const bearer = await app.request('/v1/models', {
+    headers: { authorization: 'Bearer gw-test-secret' },
+  });
+  assert.equal(bearer.status, 200);
+
+  const xApiKey = await app.request('/v1/models', {
+    headers: { 'x-api-key': 'gw-test-secret' },
+  });
+  assert.equal(xApiKey.status, 200);
+
+  const xGoogKey = await app.request('/v1/models', {
+    headers: { 'x-goog-api-key': 'gw-test-secret' },
+  });
+  assert.equal(xGoogKey.status, 200);
+
+  const queryKey = await app.request('/v1/models?key=gw-test-secret');
+  assert.equal(queryKey.status, 200);
+});
+
+test('models endpoint separates gemini and aistudio quotas', async () => {
+  const app = createApp(() => makeConfig());
+
+  const allRes = await app.request('/v1/models', {
+    headers: { authorization: 'Bearer gw-test-secret' },
+  });
+  const allJson = (await allRes.json()) as { data: Array<{ id: string }> };
+  assert.deepEqual(
+    allJson.data.map((m) => m.id),
+    ['gemini/gemini-2.5-pro', 'gemini/gemini-2.5-flash', 'aistudio/gemini-2.5-flash'],
+  );
+
+  const aistudioRes = await app.request('/aistudio/v1/models', {
+    headers: { authorization: 'Bearer gw-test-secret' },
+  });
+  const aistudioJson = (await aistudioRes.json()) as { data: Array<{ id: string }> };
+  assert.deepEqual(
+    aistudioJson.data.map((m) => m.id),
+    ['gemini-2.5-flash'],
+  );
+});
+
+test('resolveProvider enforces strict quota separation and rejects mismatches', () => {
+  const cfg = makeConfig();
+
+  const g = resolveProvider(cfg, { model: 'gemini/gemini-2.5-pro' });
+  assert.equal(g.provider, 'gemini');
+  assert.equal(g.apiKey, 'gemini-key-123');
+  assert.equal(g.upstreamModel, 'gemini-2.5-pro');
+
+  const a = resolveProvider(cfg, { model: 'aistudio/gemini-2.5-flash' });
+  assert.equal(a.provider, 'aistudio');
+  assert.equal(a.apiKey, 'aistudio-key-456');
+  assert.equal(a.upstreamModel, 'gemini-2.5-flash');
+
+  assert.throws(
+    () =>
+      resolveProvider(cfg, {
+        explicitProvider: 'gemini',
+        model: 'aistudio/gemini-2.5-flash',
+      }),
+    ProviderResolutionError,
+  );
+});
+
+test('sanitizeSchemaForGemini strips unsupported JSON Schema fields', () => {
+  const cleaned = sanitizeSchemaForGemini({
+    $schema: 'http://json-schema.org/draft-07/schema#',
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      city: { type: ['string', 'null'], default: 'NYC' },
+    },
+    required: ['city'],
+  });
+
+  assert.deepEqual(cleaned, {
+    type: 'object',
+    properties: {
+      city: { type: 'string' },
+    },
+    required: ['city'],
+  });
+});
+
+test('anthropicToGeminiRequest converts system, tools, tool_use, and tool_result', () => {
+  const geminiReq = anthropicToGeminiRequest({
+    model: 'aistudio/gemini-2.5-flash',
+    system: 'Be concise.',
+    max_tokens: 1024,
+    tools: [
+      {
+        name: 'get_weather',
+        description: 'Get weather',
+        input_schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: { city: { type: 'string' } },
+        },
+      },
+    ],
+    messages: [
+      { role: 'user', content: 'Weather in Tokyo?' },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_1',
+            name: 'get_weather',
+            input: { city: 'Tokyo' },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'toolu_1',
+            content: '22C sunny',
+          },
+        ],
+      },
+    ],
+  });
+
+  assert.deepEqual(geminiReq.systemInstruction, { parts: [{ text: 'Be concise.' }] });
+  const contents = geminiReq.contents as Array<{ role: string; parts: unknown[] }>;
+  assert.equal(contents.length, 3);
+  assert.deepEqual(contents[1], {
+    role: 'model',
+    parts: [{ functionCall: { name: 'get_weather', args: { city: 'Tokyo' } } }],
+  });
+  assert.deepEqual(contents[2], {
+    role: 'user',
+    parts: [
+      {
+        functionResponse: {
+          name: 'get_weather',
+          response: { content: '22C sunny' },
+        },
+      },
+    ],
+  });
+});
+
+test('geminiToAnthropicResponse translates text and tool calls', () => {
+  const res = geminiToAnthropicResponse(
+    {
+      candidates: [
+        {
+          content: {
+            parts: [
+              { thought: true, text: 'Let me check.' },
+              { functionCall: { name: 'get_weather', args: { city: 'Tokyo' } } },
+            ],
+          },
+          finishReason: 'STOP',
+        },
+      ],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+    },
+    'aistudio/gemini-2.5-flash',
+  );
+
+  assert.equal(res.stop_reason, 'tool_use');
+  const content = res.content as Array<{ type: string; name?: string }>;
+  assert.equal(content[0].type, 'thinking');
+  assert.equal(content[1].type, 'tool_use');
+  assert.equal(content[1].name, 'get_weather');
+});
+
+test('createGeminiToAnthropicStream converts Gemini SSE chunks to Anthropic SSE events', async () => {
+  const encoder = new TextEncoder();
+  const upstream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(
+        encoder.encode(
+          'data: {"candidates":[{"content":{"parts":[{"text":"Hello "}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2}}\n\n',
+        ),
+      );
+      controller.enqueue(
+        encoder.encode(
+          'data: {"candidates":[{"content":{"parts":[{"text":"world!"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":4}}\n\n',
+        ),
+      );
+      controller.close();
+    },
+  });
+
+  const outStream = createGeminiToAnthropicStream(upstream, 'gemini/gemini-2.5-flash');
+  const text = await new Response(outStream).text();
+
+  assert.match(text, /event: message_start/);
+  assert.match(text, /event: content_block_start/);
+  assert.match(text, /"text":"Hello "/);
+  assert.match(text, /"text":"world!"/);
+  assert.match(text, /event: content_block_stop/);
+  assert.match(text, /event: message_delta/);
+  assert.match(text, /event: message_stop/);
+});
+
+test('routes /v1/messages, /v1/chat/completions, and /aistudio/v1beta/* to correct upstream keys', async () => {
+  const calls: Array<{ url: string; headers: Headers; body?: string }> = [];
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const headers = new Headers(init?.headers);
+    const body = typeof init?.body === 'string' ? init.body : undefined;
+    calls.push({ url, headers, body });
+
+    if (url.includes(':generateContent')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'Hi from AI Studio' }] }, finishReason: 'STOP' }],
+          usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 4 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const app = createApp(() => makeConfig());
+
+    // 1. Anthropic /v1/messages with aistudio/ prefix
+    const msgRes = await app.request('/v1/messages', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': 'gw-test-secret',
+      },
+      body: JSON.stringify({
+        model: 'aistudio/gemini-2.5-flash',
+        max_tokens: 100,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    assert.equal(msgRes.status, 200);
+    assert.equal(msgRes.headers.get('x-gateway-provider'), 'aistudio');
+    assert.equal(calls[0].headers.get('x-goog-api-key'), 'aistudio-key-456');
+    assert.match(calls[0].url, /models\/gemini-2\.5-flash:generateContent$/);
+
+    // 2. OpenAI /v1/chat/completions with gemini/ prefix
+    const oaRes = await app.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer gw-test-secret',
+      },
+      body: JSON.stringify({
+        model: 'gemini/gemini-2.5-pro',
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    assert.equal(oaRes.status, 200);
+    assert.equal(oaRes.headers.get('x-gateway-provider'), 'gemini');
+    assert.equal(calls[1].headers.get('authorization'), 'Bearer gemini-key-123');
+    assert.equal(JSON.parse(calls[1].body!).model, 'gemini-2.5-pro');
+
+    // 3. Native Gemini /aistudio/v1beta/* passthrough strips ?key=
+    const gemRes = await app.request(
+      '/aistudio/v1beta/models/gemini-2.5-flash:generateContent?key=gw-test-secret',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ contents: [] }),
+      },
+    );
+    assert.equal(gemRes.status, 200);
+    assert.equal(calls[2].headers.get('x-goog-api-key'), 'aistudio-key-456');
+    assert.equal(
+      calls[2].url,
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

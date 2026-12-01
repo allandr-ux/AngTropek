@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: angtropek-ai-gateway
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: GATEWAY_API_KEY
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: AISTUDIO_API_KEY
+        sync: false
