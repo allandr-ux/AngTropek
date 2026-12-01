@@ -89,8 +89,11 @@ export function registerGeminiRoutes(
   };
 
   app.all('/gemini/v1beta/*', (c) => forwardGemini(c, '/gemini/v1beta', 'gemini'));
+  app.all('/gemini/models/*', (c) => forwardGemini(c, '/gemini', 'gemini'));
   app.all('/aistudio/v1beta/*', (c) =>
     forwardGemini(c, '/aistudio/v1beta', 'aistudio'),
   );
+  app.all('/aistudio/models/*', (c) => forwardGemini(c, '/aistudio', 'aistudio'));
   app.all('/v1beta/*', (c) => forwardGemini(c, '/v1beta'));
+  app.all('/models/*', (c) => forwardGemini(c, ''));
 }

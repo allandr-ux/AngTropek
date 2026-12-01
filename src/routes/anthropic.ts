@@ -211,8 +211,11 @@ export function registerAnthropicRoutes(
   };
 
   app.post('/v1/messages', (c) => handleMessages(c));
+  app.post('/messages', (c) => handleMessages(c));
   app.post('/gemini/v1/messages', (c) => handleMessages(c, 'gemini'));
+  app.post('/gemini/messages', (c) => handleMessages(c, 'gemini'));
   app.post('/aistudio/v1/messages', (c) => handleMessages(c, 'aistudio'));
+  app.post('/aistudio/messages', (c) => handleMessages(c, 'aistudio'));
 
   app.post('/v1/messages/count_tokens', (c) => handleCountTokens(c));
   app.post('/gemini/v1/messages/count_tokens', (c) => handleCountTokens(c, 'gemini'));

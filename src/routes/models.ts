@@ -250,6 +250,9 @@ export function registerModelsRoutes(
   };
 
   app.get('/v1/models', (c) => handleModels(c));
+  app.get('/models', (c) => handleModels(c));
   app.get('/gemini/v1/models', (c) => handleModels(c, 'gemini'));
+  app.get('/gemini/models', (c) => handleModels(c, 'gemini'));
   app.get('/aistudio/v1/models', (c) => handleModels(c, 'aistudio'));
+  app.get('/aistudio/models', (c) => handleModels(c, 'aistudio'));
 }

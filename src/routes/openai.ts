@@ -126,18 +126,32 @@ export function registerOpenAIRoutes(
   };
 
   app.post('/v1/chat/completions', (c) => forwardOpenAI(c, 'chat/completions'));
+  app.post('/chat/completions', (c) => forwardOpenAI(c, 'chat/completions'));
   app.post('/gemini/v1/chat/completions', (c) =>
+    forwardOpenAI(c, 'chat/completions', 'gemini'),
+  );
+  app.post('/gemini/chat/completions', (c) =>
     forwardOpenAI(c, 'chat/completions', 'gemini'),
   );
   app.post('/aistudio/v1/chat/completions', (c) =>
     forwardOpenAI(c, 'chat/completions', 'aistudio'),
   );
+  app.post('/aistudio/chat/completions', (c) =>
+    forwardOpenAI(c, 'chat/completions', 'aistudio'),
+  );
 
   app.post('/v1/embeddings', (c) => forwardOpenAI(c, 'embeddings'));
+  app.post('/embeddings', (c) => forwardOpenAI(c, 'embeddings'));
   app.post('/gemini/v1/embeddings', (c) =>
     forwardOpenAI(c, 'embeddings', 'gemini'),
   );
+  app.post('/gemini/embeddings', (c) =>
+    forwardOpenAI(c, 'embeddings', 'gemini'),
+  );
   app.post('/aistudio/v1/embeddings', (c) =>
+    forwardOpenAI(c, 'embeddings', 'aistudio'),
+  );
+  app.post('/aistudio/embeddings', (c) =>
     forwardOpenAI(c, 'embeddings', 'aistudio'),
   );
 }

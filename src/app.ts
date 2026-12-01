@@ -55,11 +55,27 @@ export function createApp(
   app.use('/v1beta/*', auth);
   app.use('/gemini/*', auth);
   app.use('/aistudio/*', auth);
+  app.use('/chat/*', auth);
+  app.use('/messages*', auth);
+  app.use('/embeddings*', auth);
+  app.use('/models*', auth);
 
   registerModelsRoutes(app, getConfig);
   registerAnthropicRoutes(app, getConfig);
   registerOpenAIRoutes(app, getConfig);
   registerGeminiRoutes(app, getConfig);
+
+  app.notFound((c) =>
+    c.json(
+      {
+        error: {
+          type: 'not_found',
+          message: `Unknown gateway route: ${c.req.method} ${c.req.path}`,
+        },
+      },
+      404,
+    ),
+  );
 
   return app;
 }
