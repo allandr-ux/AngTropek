@@ -5,12 +5,21 @@
 
 import { Hono, type Context } from 'hono';
 import type { GatewayConfig, ProviderId } from '../config.js';
-import { formatLogKeyMask, recordRequestLog } from '../logger.js';
+import {
+  callCodeAssistGenerate,
+  unwrapCodeAssistStream,
+} from '../geminiOAuth.js';
+import {
+  formatLogKeyMask,
+  markKeyCooldown,
+  recordRequestLog,
+} from '../logger.js';
 import {
   fetchWithQuotaFailover,
   fetchWithQuotaFailoverDetailed,
   getAutoModelSequence,
   ProviderResolutionError,
+  resolvePoolTargets,
   resolveProvider,
 } from '../providers.js';
 import {
@@ -69,7 +78,8 @@ export function registerAnthropicRoutes(
 
     const isStream = Boolean(body.stream);
     const action = isStream ? 'streamGenerateContent?alt=sse' : 'generateContent';
-    const geminiPayload = JSON.stringify(anthropicToGeminiRequest(body));
+    const geminiReqObj = anthropicToGeminiRequest(body);
+    const geminiPayload = JSON.stringify(geminiReqObj);
 
     // Cycle through fallback models when `auto` or a Claude Desktop alias is used
     const candidateModels = resolved.isAuto
@@ -78,32 +88,70 @@ export function registerAnthropicRoutes(
         ? Array.from(new Set([resolved.upstreamModel, ...config.freeTierFallbackModels]))
         : [resolved.upstreamModel];
 
+    const poolTargets = resolvePoolTargets(config, resolved);
+
     let upstreamRes: Response | undefined;
+    let usedProvider: ProviderId = resolved.provider;
     let usedModel = resolved.upstreamModel;
     let usedKey = '';
+    let usedOAuth = false;
     let totalFailovers = 0;
     const startedAt = Date.now();
 
-    for (const modelName of candidateModels) {
-      usedModel = modelName;
-      const upstreamUrl = `${resolved.baseUrl}/v1beta/models/${encodeURIComponent(modelName)}:${action}`;
-      const result = await fetchWithQuotaFailoverDetailed(resolved.apiKeys, (apiKey) => ({
-        url: upstreamUrl,
-        init: {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-goog-api-key': apiKey,
-          },
-          body: geminiPayload,
-        },
-      }));
-      upstreamRes = result.response;
-      usedKey = result.usedKey;
-      totalFailovers += result.failovers;
+    outer: for (const pool of poolTargets) {
+      usedProvider = pool.provider;
+      for (const modelName of candidateModels) {
+        usedModel = modelName;
 
-      if (upstreamRes.status !== 429 && upstreamRes.status !== 404) {
-        break;
+        // 1. Try Gemini CLI OAuth accounts first (separate free quota)
+        for (const account of pool.oauthAccounts) {
+          const oauthRes = await callCodeAssistGenerate(
+            account,
+            modelName,
+            geminiReqObj,
+            isStream,
+          );
+          upstreamRes = oauthRes;
+          usedKey = `oauth:${account.label}`;
+          usedOAuth = true;
+
+          if (oauthRes.status === 429) {
+            markKeyCooldown(`oauth:${account.id}`);
+            totalFailovers += 1;
+            await oauthRes.body?.cancel().catch(() => undefined);
+            continue;
+          }
+          if (oauthRes.status !== 404) {
+            break outer;
+          }
+        }
+
+        // 2. Try API key pool (generativelanguage.googleapis.com)
+        if (pool.apiKeys.length > 0) {
+          const upstreamUrl = `${resolved.baseUrl}/v1beta/models/${encodeURIComponent(modelName)}:${action}`;
+          const result = await fetchWithQuotaFailoverDetailed(
+            pool.apiKeys,
+            (apiKey) => ({
+              url: upstreamUrl,
+              init: {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'x-goog-api-key': apiKey,
+                },
+                body: geminiPayload,
+              },
+            }),
+          );
+          upstreamRes = result.response;
+          usedKey = formatLogKeyMask(result.usedKey);
+          usedOAuth = false;
+          totalFailovers += result.failovers;
+
+          if (upstreamRes.status !== 429 && upstreamRes.status !== 404) {
+            break outer;
+          }
+        }
       }
     }
 
@@ -111,8 +159,8 @@ export function registerAnthropicRoutes(
       protocol: 'anthropic',
       method: 'POST',
       path: c.req.path,
-      provider: resolved.provider,
-      keyMask: formatLogKeyMask(usedKey),
+      provider: usedProvider,
+      keyMask: usedKey || 'none',
       requestedModel: body.model,
       upstreamModel: usedModel,
       status: upstreamRes?.status ?? 502,
@@ -127,7 +175,7 @@ export function registerAnthropicRoutes(
         {
           error: {
             type: 'api_error',
-            message: `Upstream ${resolved.provider} error (${status}): ${errText}`,
+            message: `Upstream ${usedProvider} error (${status}): ${errText}`,
           },
         },
         status as 400 | 401 | 403 | 404 | 429 | 500 | 502 | 503,
@@ -135,8 +183,11 @@ export function registerAnthropicRoutes(
     }
 
     if (isStream && upstreamRes.body) {
+      const geminiStream = usedOAuth
+        ? unwrapCodeAssistStream(upstreamRes.body)
+        : upstreamRes.body;
       const anthropicStream = createGeminiToAnthropicStream(
-        upstreamRes.body,
+        geminiStream,
         body.model,
       );
       return new Response(anthropicStream, {
@@ -145,16 +196,19 @@ export function registerAnthropicRoutes(
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-cache, no-transform',
           connection: 'keep-alive',
-          'x-gateway-provider': resolved.provider,
+          'x-gateway-provider': usedProvider,
           'x-gateway-model': usedModel,
         },
       });
     }
 
-    const geminiJson = await upstreamRes.json();
+    const rawJson = (await upstreamRes.json()) as { response?: unknown };
+    const geminiJson = (usedOAuth ? rawJson.response ?? rawJson : rawJson) as Parameters<
+      typeof geminiToAnthropicResponse
+    >[0];
     const anthropicJson = geminiToAnthropicResponse(geminiJson, body.model);
     return c.json(anthropicJson, 200, {
-      'x-gateway-provider': resolved.provider,
+      'x-gateway-provider': usedProvider,
       'x-gateway-model': usedModel,
     });
   };

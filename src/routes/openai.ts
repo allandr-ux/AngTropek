@@ -6,13 +6,27 @@
 
 import { Hono, type Context } from 'hono';
 import type { GatewayConfig, ProviderId } from '../config.js';
-import { formatLogKeyMask, recordRequestLog } from '../logger.js';
+import {
+  callCodeAssistGenerate,
+  unwrapCodeAssistStream,
+} from '../geminiOAuth.js';
+import {
+  formatLogKeyMask,
+  markKeyCooldown,
+  recordRequestLog,
+} from '../logger.js';
 import {
   fetchWithQuotaFailoverDetailed,
   getAutoModelSequence,
   ProviderResolutionError,
+  resolvePoolTargets,
   resolveProvider,
 } from '../providers.js';
+import {
+  createGeminiToOpenAIStream,
+  geminiToOpenAIResponse,
+  openAIToGeminiRequest,
+} from '../translators/openAIToGemini.js';
 
 const ALLOWED_CHAT_FIELDS = new Set([
   'model',
@@ -104,38 +118,76 @@ export function registerOpenAIRoutes(
       ? getAutoModelSequence(config.freeTierFallbackModels)
       : [resolved.upstreamModel];
 
+    const poolTargets = resolvePoolTargets(config, resolved);
     const upstreamUrl = `${resolved.baseUrl}/v1beta/openai/${upstreamSubpath}`;
     const startedAt = Date.now();
     let upstreamRes: Response | undefined;
+    let usedProvider: ProviderId = resolved.provider;
     let usedModel = resolved.upstreamModel;
     let usedKey = '';
+    let usedOAuth = false;
     let totalFailovers = 0;
 
-    for (const modelName of candidateModels) {
-      usedModel = modelName;
-      const serializedBody = JSON.stringify(
-        sanitizeOpenAIBody(body, upstreamSubpath, modelName),
-      );
-      const result = await fetchWithQuotaFailoverDetailed(
-        resolved.apiKeys,
-        (apiKey) => ({
-          url: upstreamUrl,
-          init: {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              authorization: `Bearer ${apiKey}`,
-            },
-            body: serializedBody,
-          },
-        }),
-      );
-      upstreamRes = result.response;
-      usedKey = result.usedKey;
-      totalFailovers += result.failovers;
+    outer: for (const pool of poolTargets) {
+      usedProvider = pool.provider;
+      for (const modelName of candidateModels) {
+        usedModel = modelName;
 
-      if (upstreamRes.status !== 429 && upstreamRes.status !== 404) {
-        break;
+        // 1. Try Gemini CLI OAuth accounts for chat/completions
+        if (upstreamSubpath === 'chat/completions' && pool.oauthAccounts.length > 0) {
+          const geminiReq = openAIToGeminiRequest(body);
+          const isStream = Boolean(body.stream);
+          for (const account of pool.oauthAccounts) {
+            const oauthRes = await callCodeAssistGenerate(
+              account,
+              modelName,
+              geminiReq,
+              isStream,
+            );
+            upstreamRes = oauthRes;
+            usedKey = `oauth:${account.label}`;
+            usedOAuth = true;
+
+            if (oauthRes.status === 429) {
+              markKeyCooldown(`oauth:${account.id}`);
+              totalFailovers += 1;
+              await oauthRes.body?.cancel().catch(() => undefined);
+              continue;
+            }
+            if (oauthRes.status !== 404) {
+              break outer;
+            }
+          }
+        }
+
+        // 2. Try API key pool (generativelanguage.googleapis.com/v1beta/openai)
+        if (pool.apiKeys.length > 0) {
+          const serializedBody = JSON.stringify(
+            sanitizeOpenAIBody(body, upstreamSubpath, modelName),
+          );
+          const result = await fetchWithQuotaFailoverDetailed(
+            pool.apiKeys,
+            (apiKey) => ({
+              url: upstreamUrl,
+              init: {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  authorization: `Bearer ${apiKey}`,
+                },
+                body: serializedBody,
+              },
+            }),
+          );
+          upstreamRes = result.response;
+          usedKey = formatLogKeyMask(result.usedKey);
+          usedOAuth = false;
+          totalFailovers += result.failovers;
+
+          if (upstreamRes.status !== 429 && upstreamRes.status !== 404) {
+            break outer;
+          }
+        }
       }
     }
 
@@ -145,8 +197,8 @@ export function registerOpenAIRoutes(
       protocol: 'openai',
       method: 'POST',
       path: c.req.path,
-      provider: resolved.provider,
-      keyMask: formatLogKeyMask(usedKey),
+      provider: usedProvider,
+      keyMask: usedKey || 'none',
       requestedModel: rawModel,
       upstreamModel: usedModel,
       status: finalRes.status,
@@ -154,10 +206,36 @@ export function registerOpenAIRoutes(
       failovers: totalFailovers,
     });
 
+    if (usedOAuth && finalRes.ok) {
+      if (Boolean(body.stream) && finalRes.body) {
+        const stream = createGeminiToOpenAIStream(
+          unwrapCodeAssistStream(finalRes.body),
+          rawModel,
+        );
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-cache, no-transform',
+            'x-gateway-provider': usedProvider,
+            'x-gateway-model': usedModel,
+          },
+        });
+      }
+      const rawJson = (await finalRes.json()) as { response?: unknown };
+      const inner = (rawJson.response ?? rawJson) as Parameters<
+        typeof geminiToOpenAIResponse
+      >[0];
+      return c.json(geminiToOpenAIResponse(inner, rawModel), 200, {
+        'x-gateway-provider': usedProvider,
+        'x-gateway-model': usedModel,
+      });
+    }
+
     const headers = new Headers(finalRes.headers);
     headers.delete('content-encoding');
     headers.delete('content-length');
-    headers.set('x-gateway-provider', resolved.provider);
+    headers.set('x-gateway-provider', usedProvider);
     headers.set('x-gateway-model', usedModel);
 
     return new Response(finalRes.body, {

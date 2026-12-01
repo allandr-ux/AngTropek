@@ -225,6 +225,21 @@ export const DASHBOARD_HTML = `<!doctype html>
     </div>
 
     <div class="card" style="margin-bottom:16px">
+      <h2>
+        Gemini CLI OAuth Pool (Separate Free Quota)
+        <span class="row">
+          <span class="muted" id="oauthCount"></span>
+          <button class="sm primary" onclick="importGeminiCli()">Import ~/.gemini/oauth_creds.json</button>
+        </span>
+      </h2>
+      <div class="muted" style="margin-bottom:10px">
+        Uses <span class="mono">cloudcode-pa.googleapis.com</span> — separate free quota from AI Studio. Run <span class="mono">npx @google/gemini-cli</span> and sign in with Google, then click Import.
+      </div>
+      <div id="oauthMsg" class="muted" style="margin-bottom:8px"></div>
+      <div class="key-list" id="oauthList"></div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
       <h2>Quick Connect</h2>
       <div class="tabs">
         <button class="tab active" onclick="showTab('claude', this)">Claude Desktop</button>
@@ -386,8 +401,71 @@ export const DASHBOARD_HTML = `<!doctype html>
       document.getElementById('fallbackModels').value = state.freeTierFallbackModels.join(', ');
       renderKeyPool('gemini', state.providers.gemini);
       renderKeyPool('aistudio', state.providers.aistudio);
+      renderOAuthPool(state.providers.geminiOAuth || []);
       renderLogs(state.logs);
       renderSnippet();
+    }
+
+    function renderOAuthPool(items) {
+      const container = document.getElementById('oauthList');
+      const countEl = document.getElementById('oauthCount');
+      const enabledCount = items.filter(a => a.enabled).length;
+      countEl.textContent = enabledCount + ' active / ' + items.length + ' total';
+
+      if (items.length === 0) {
+        container.innerHTML = '<div class="muted">No Gemini CLI OAuth accounts imported yet.</div>';
+        return;
+      }
+
+      container.innerHTML = items.map(a => {
+        const badge = !a.enabled
+          ? '<span class="badge off">Disabled</span>'
+          : a.cooldownSec > 0
+            ? '<span class="badge cool">429 Cooldown (' + a.cooldownSec + 's)</span>'
+            : '<span class="badge ok">Ready</span>';
+        return (
+          '<div class="key-item">' +
+            '<div>' +
+              '<div><strong>' + a.label + '</strong> ' + badge + '</div>' +
+              '<div class="mono muted">Project: ' + a.projectId + '</div>' +
+            '</div>' +
+            '<div class="row">' +
+              '<button class="sm" onclick="toggleOAuth(\\'' + a.id + '\\', ' + (!a.enabled) + ')">' +
+                (a.enabled ? 'Disable' : 'Enable') +
+              '</button>' +
+              '<button class="sm danger" onclick="deleteOAuth(\\'' + a.id + '\\')">Delete</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+    }
+
+    async function importGeminiCli() {
+      const msgEl = document.getElementById('oauthMsg');
+      const res = await fetch('/api/admin/gemini-oauth/import', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        msgEl.textContent = data.error || 'Import failed.';
+        msgEl.style.color = 'var(--red)';
+        return;
+      }
+      msgEl.textContent = 'Imported Gemini CLI OAuth credentials!';
+      msgEl.style.color = 'var(--green)';
+      await refreshAll();
+    }
+
+    async function toggleOAuth(id, enabled) {
+      await fetch('/api/admin/gemini-oauth/' + id, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      await refreshAll();
+    }
+
+    async function deleteOAuth(id) {
+      await fetch('/api/admin/gemini-oauth/' + id, { method: 'DELETE' });
+      await refreshAll();
     }
 
     async function addKey(e, provider) {

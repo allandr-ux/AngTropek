@@ -6,6 +6,7 @@ import test from 'node:test';
 import { createApp } from '../src/app.js';
 import type { GatewayConfig } from '../src/config.js';
 import { clearCooldowns, clearRequestLogs, getRequestLogs } from '../src/logger.js';
+import { importGeminiCliCredsFromFile } from '../src/geminiOAuth.js';
 import { resolveProvider, resetAutoCycleCursor, ProviderResolutionError } from '../src/providers.js';
 import { clearModelsCache } from '../src/routes/models.js';
 import { addProviderKey, readStoredConfig, removeProviderKey, toggleProviderKey } from '../src/store.js';
@@ -21,6 +22,7 @@ function makeConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
     gatewayKeys: ['gw-test-secret'],
     geminiApiKeys: ['gemini-key-123'],
     aistudioApiKeys: ['aistudio-key-456'],
+    geminiOAuthAccounts: [],
     geminiBaseUrl: 'https://generativelanguage.googleapis.com',
     geminiModels: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'],
     aistudioModels: ['gemini-3.5-flash-lite'],
@@ -707,5 +709,96 @@ test('auto model cycles round-robin across requests and fails over on 429 in Ope
     assert.equal(antRes.headers.get('x-gateway-model'), 'gemini-3.8-flash');
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('imports Gemini CLI oauth_creds.json, routes to cloudcode-pa, and fails over cross-pool to AI Studio on 429', async () => {
+  clearCooldowns();
+  resetAutoCycleCursor();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'angtropek-oauth-'));
+  const credsPath = path.join(tmpDir, 'oauth_creds.json');
+  const cfgPath = path.join(tmpDir, 'config.json');
+  const prevCfg = process.env.ANGTROPEK_CONFIG_PATH;
+  process.env.ANGTROPEK_CONFIG_PATH = cfgPath;
+
+  fs.writeFileSync(
+    credsPath,
+    JSON.stringify({
+      access_token: 'ya29.test-token',
+      refresh_token: '1//test-refresh',
+      expiry_date: Date.now() + 3600_000,
+    }),
+  );
+
+  const originalFetch = globalThis.fetch;
+  const calledUrls: string[] = [];
+
+  try {
+    const imported = importGeminiCliCredsFromFile(credsPath, 'my-cli');
+    assert.equal(imported.imported, true);
+    const stored = readStoredConfig(cfgPath);
+    assert.equal(stored.providers.geminiOAuth.length, 1);
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      calledUrls.push(url);
+
+      if (url.includes(':loadCodeAssist')) {
+        return new Response(
+          JSON.stringify({ cloudaicompanionProject: 'proj-cloudcode-1' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (url.includes('cloudcode-pa.googleapis.com')) {
+        // Simulate 429 on Gemini CLI OAuth pool to verify cross-pool failover to AI Studio
+        return new Response(JSON.stringify({ error: { message: '429' } }), {
+          status: 429,
+        });
+      }
+
+      return new Response(
+        JSON.stringify({
+          id: 'chatcmpl-fallback',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'From AI Studio' } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const app = createApp(() =>
+      makeConfig({
+        geminiApiKeys: [],
+        geminiOAuthAccounts: stored.providers.geminiOAuth,
+        aistudioApiKeys: ['aistudio-key-456'],
+        freeTierFallbackModels: ['gemini-3.5-flash-lite'],
+      }),
+    );
+
+    const res = await app.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer gw-test-secret',
+      },
+      body: JSON.stringify({
+        model: 'auto',
+        messages: [{ role: 'user', content: 'hello' }],
+      }),
+    });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-gateway-provider'), 'aistudio');
+    assert.ok(calledUrls.some((u) => u.includes('cloudcode-pa.googleapis.com/v1internal:loadCodeAssist')));
+    assert.ok(calledUrls.some((u) => u.includes('cloudcode-pa.googleapis.com/v1internal:generateContent')));
+    assert.ok(calledUrls.some((u) => u.includes('/v1beta/openai/chat/completions')));
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevCfg === undefined) {
+      delete process.env.ANGTROPEK_CONFIG_PATH;
+    } else {
+      process.env.ANGTROPEK_CONFIG_PATH = prevCfg;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

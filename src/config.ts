@@ -3,7 +3,7 @@
  * environment variable overrides (compatible with both local CLI and cloud hosting).
  */
 
-import { readStoredConfig } from './store.js';
+import { readStoredConfig, type StoredOAuthAccount } from './store.js';
 
 export type ProviderId = 'gemini' | 'aistudio';
 
@@ -11,6 +11,7 @@ export interface GatewayConfig {
   gatewayKeys: string[];
   geminiApiKeys: string[];
   aistudioApiKeys: string[];
+  geminiOAuthAccounts: StoredOAuthAccount[];
   geminiBaseUrl: string;
   geminiModels: string[];
   aistudioModels: string[];
@@ -76,11 +77,15 @@ export function loadConfig(
   const storedAistudioKeys = (stored?.providers.aistudio ?? [])
     .filter((k) => k.enabled)
     .map((k) => k.key);
+  const storedGeminiOAuth = (stored?.providers.geminiOAuth ?? []).filter(
+    (a) => a.enabled,
+  );
 
   return {
     gatewayKeys: combineUnique(envGatewayKeys, stored?.gatewayKeys),
     geminiApiKeys: combineUnique(envGeminiKeys, storedGeminiKeys),
     aistudioApiKeys: combineUnique(envAistudioKeys, storedAistudioKeys),
+    geminiOAuthAccounts: storedGeminiOAuth,
     geminiBaseUrl: (
       env.GEMINI_BASE_URL?.trim() || 'https://generativelanguage.googleapis.com'
     ).replace(/\/+$/, ''),

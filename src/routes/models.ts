@@ -100,18 +100,18 @@ async function getProviderModelItems(
 ): Promise<Array<{ provider: ProviderId; id: string; displayName: string }>> {
   const results: Array<{ provider: ProviderId; id: string; displayName: string }> = [];
 
-  if (
-    config.geminiApiKeys.length > 0 &&
-    (!scopedProvider || scopedProvider === 'gemini')
-  ) {
-    const models = config.geminiModelsOverride
-      ? config.geminiModels.map((id) => ({ id, displayName: id }))
-      : await fetchLiveModelsForProvider(
-          'gemini',
-          config.geminiApiKeys,
-          config.geminiBaseUrl,
-          config.geminiModels,
-        );
+  const hasGemini =
+    config.geminiApiKeys.length > 0 || config.geminiOAuthAccounts.length > 0;
+  if (hasGemini && (!scopedProvider || scopedProvider === 'gemini')) {
+    const models =
+      config.geminiModelsOverride || config.geminiApiKeys.length === 0
+        ? config.geminiModels.map((id) => ({ id, displayName: id }))
+        : await fetchLiveModelsForProvider(
+            'gemini',
+            config.geminiApiKeys,
+            config.geminiBaseUrl,
+            config.geminiModels,
+          );
 
     for (const model of models) {
       results.push({ provider: 'gemini', id: model.id, displayName: model.displayName });
@@ -156,7 +156,10 @@ function formatOpenAIModels(
       display_name: 'Auto (Cycle Free-Tier Models)',
     });
   } else {
-    if (config && config.geminiApiKeys.length > 0) {
+    if (
+      config &&
+      (config.geminiApiKeys.length > 0 || config.geminiOAuthAccounts.length > 0)
+    ) {
       autoEntries.push({
         id: 'gemini/auto',
         object: 'model',

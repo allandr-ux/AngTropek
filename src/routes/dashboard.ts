@@ -6,18 +6,22 @@
 import crypto from 'node:crypto';
 import { Hono } from 'hono';
 import type { ProviderId } from '../config.js';
+import { importGeminiCliCredsFromFile } from '../geminiOAuth.js';
 import {
   clearRequestLogs,
   getKeyCooldownRemainingMs,
   getRequestLogs,
 } from '../logger.js';
 import {
+  addGeminiOAuthAccount,
   addProviderKey,
   getDefaultConfigPath,
   maskApiKey,
   readStoredConfig,
+  removeGeminiOAuthAccount,
   removeProviderKey,
   toggleProviderKey,
+  updateGeminiOAuthAccount,
   writeStoredConfig,
 } from '../store.js';
 import { DASHBOARD_HTML } from '../ui/dashboardHtml.js';
@@ -47,6 +51,15 @@ export function registerDashboardRoutes(app: Hono): void {
       providers: {
         gemini: mapPool(stored.providers.gemini),
         aistudio: mapPool(stored.providers.aistudio),
+        geminiOAuth: stored.providers.geminiOAuth.map((acc) => ({
+          id: acc.id,
+          label: acc.label,
+          projectId: acc.projectId || 'auto-detect',
+          enabled: acc.enabled,
+          cooldownSec: Math.ceil(
+            getKeyCooldownRemainingMs(`oauth:${acc.id}`) / 1000,
+          ),
+        })),
       },
       claudeAliases: stored.claudeAliases,
       freeTierFallbackModels: stored.freeTierFallbackModels,
@@ -118,6 +131,52 @@ export function registerDashboardRoutes(app: Hono): void {
 
   app.delete('/api/admin/logs', (c) => {
     clearRequestLogs();
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/admin/gemini-oauth/import', (c) => {
+    const result = importGeminiCliCredsFromFile();
+    if (!result.imported) {
+      return c.json({ ok: false, error: result.reason }, 400);
+    }
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/admin/gemini-oauth', async (c) => {
+    const body = (await c.req.json()) as {
+      label?: string;
+      refreshToken?: string;
+      accessToken?: string;
+      clientId?: string;
+      clientSecret?: string;
+      projectId?: string;
+    };
+    if (!body.refreshToken?.trim() && !body.accessToken?.trim()) {
+      return c.json(
+        { error: 'refreshToken or accessToken is required.' },
+        400,
+      );
+    }
+    addGeminiOAuthAccount({
+      label: body.label?.trim() || 'gemini-cli',
+      accessToken: body.accessToken?.trim() || '',
+      refreshToken: body.refreshToken?.trim() || '',
+      clientId: body.clientId?.trim(),
+      clientSecret: body.clientSecret?.trim(),
+      projectId: body.projectId?.trim(),
+    });
+    return c.json({ ok: true });
+  });
+
+  app.patch('/api/admin/gemini-oauth/:id', async (c) => {
+    const id = c.req.param('id');
+    const body = (await c.req.json()) as { enabled?: boolean };
+    updateGeminiOAuthAccount(id, { enabled: Boolean(body.enabled) });
+    return c.json({ ok: true });
+  });
+
+  app.delete('/api/admin/gemini-oauth/:id', (c) => {
+    removeGeminiOAuthAccount(c.req.param('id'));
     return c.json({ ok: true });
   });
 }

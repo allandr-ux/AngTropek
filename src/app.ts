@@ -40,7 +40,8 @@ export function createApp(
     return c.json({
       status: 'ok',
       providers: {
-        gemini: cfg.geminiApiKeys.length > 0,
+        gemini:
+          cfg.geminiApiKeys.length > 0 || cfg.geminiOAuthAccounts.length > 0,
         aistudio: cfg.aistudioApiKeys.length > 0,
       },
     });

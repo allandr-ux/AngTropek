@@ -16,12 +16,25 @@ export interface StoredProviderKey {
   enabled: boolean;
 }
 
+export interface StoredOAuthAccount {
+  id: string;
+  label: string;
+  accessToken: string;
+  refreshToken: string;
+  expiryDate?: number;
+  clientId?: string;
+  clientSecret?: string;
+  projectId?: string;
+  enabled: boolean;
+}
+
 export interface StoredConfig {
   port: number;
   gatewayKeys: string[];
   providers: {
     gemini: StoredProviderKey[];
     aistudio: StoredProviderKey[];
+    geminiOAuth: StoredOAuthAccount[];
   };
   claudeAliases: {
     opus: string;
@@ -46,6 +59,7 @@ function createDefaultStoredConfig(): StoredConfig {
     providers: {
       gemini: [],
       aistudio: [],
+      geminiOAuth: [],
     },
     claudeAliases: {
       opus: 'gemini-3.8-flash',
@@ -85,6 +99,9 @@ export function readStoredConfig(
           : [],
         aistudio: Array.isArray(parsed.providers?.aistudio)
           ? parsed.providers!.aistudio
+          : [],
+        geminiOAuth: Array.isArray(parsed.providers?.geminiOAuth)
+          ? parsed.providers!.geminiOAuth
           : [],
       },
       claudeAliases: {
@@ -158,6 +175,67 @@ export function removeProviderKey(
   const current = readStoredConfig(configPath);
   current.providers[provider] = current.providers[provider].filter(
     (k) => k.id !== id,
+  );
+  writeStoredConfig(current, configPath);
+  return current;
+}
+
+export function addGeminiOAuthAccount(
+  account: Omit<StoredOAuthAccount, 'id' | 'enabled'>,
+  configPath: string = getDefaultConfigPath(),
+): StoredConfig {
+  const current = readStoredConfig(configPath);
+  const existing = current.providers.geminiOAuth.find(
+    (a) => a.refreshToken && a.refreshToken === account.refreshToken,
+  );
+  if (existing) {
+    existing.accessToken = account.accessToken;
+    existing.expiryDate = account.expiryDate;
+    if (account.clientId) existing.clientId = account.clientId;
+    if (account.clientSecret) existing.clientSecret = account.clientSecret;
+    if (account.projectId) existing.projectId = account.projectId;
+    if (account.label) existing.label = account.label;
+    existing.enabled = true;
+  } else {
+    current.providers.geminiOAuth.push({
+      id: crypto.randomUUID().slice(0, 8),
+      label:
+        account.label?.trim() ||
+        `gemini-cli-${current.providers.geminiOAuth.length + 1}`,
+      accessToken: account.accessToken,
+      refreshToken: account.refreshToken,
+      expiryDate: account.expiryDate,
+      clientId: account.clientId,
+      clientSecret: account.clientSecret,
+      projectId: account.projectId,
+      enabled: true,
+    });
+  }
+  writeStoredConfig(current, configPath);
+  return current;
+}
+
+export function updateGeminiOAuthAccount(
+  id: string,
+  patch: Partial<StoredOAuthAccount>,
+  configPath: string = getDefaultConfigPath(),
+): StoredConfig {
+  const current = readStoredConfig(configPath);
+  const item = current.providers.geminiOAuth.find((a) => a.id === id);
+  if (item) {
+    Object.assign(item, patch);
+    writeStoredConfig(current, configPath);
+  }
+  return current;
+}
+
+export function removeGeminiOAuthAccount(
+  id: string,
+  configPath: string = getDefaultConfigPath(),
+): StoredConfig {
+  const current = readStoredConfig(configPath);
+  current.providers.geminiOAuth = current.providers.geminiOAuth.filter(
+    (a) => a.id !== id,
   );
   writeStoredConfig(current, configPath);
   return current;

@@ -6,13 +6,16 @@
 
 import type { GatewayConfig, ProviderId } from './config.js';
 import { markKeyCooldown, orderKeysByHealth } from './logger.js';
+import type { StoredOAuthAccount } from './store.js';
 
 export interface ResolvedProvider {
   provider: ProviderId;
   apiKeys: string[];
+  oauthAccounts: StoredOAuthAccount[];
   upstreamModel: string;
   isClaudeAlias: boolean;
   isAuto: boolean;
+  hasExplicitProvider: boolean;
   baseUrl: string;
 }
 
@@ -158,16 +161,20 @@ export function resolveProvider(
 
   let targetProvider: ProviderId | undefined =
     options.explicitProvider ?? prefixedProvider;
+  const hasExplicitProvider = Boolean(targetProvider);
+  const hasGemini =
+    config.geminiApiKeys.length > 0 || config.geminiOAuthAccounts.length > 0;
+  const hasAistudio = config.aistudioApiKeys.length > 0;
 
   if (!targetProvider) {
     // Default unprefixed requests to gemini if configured, otherwise aistudio
-    if (config.geminiApiKeys.length > 0) {
+    if (hasGemini) {
       targetProvider = 'gemini';
-    } else if (config.aistudioApiKeys.length > 0) {
+    } else if (hasAistudio) {
       targetProvider = 'aistudio';
     } else {
       throw new ProviderResolutionError(
-        'Neither GEMINI_API_KEY nor AISTUDIO_API_KEY is configured.',
+        'Neither Gemini (API key / OAuth) nor AI Studio (AISTUDIO_API_KEY) is configured.',
         503,
         'no_provider_configured',
       );
@@ -176,10 +183,14 @@ export function resolveProvider(
 
   const apiKeys =
     targetProvider === 'gemini' ? config.geminiApiKeys : config.aistudioApiKeys;
+  const oauthAccounts =
+    targetProvider === 'gemini' ? config.geminiOAuthAccounts : [];
 
-  if (apiKeys.length === 0) {
+  if (apiKeys.length === 0 && oauthAccounts.length === 0) {
     const envName =
-      targetProvider === 'gemini' ? 'GEMINI_API_KEY' : 'AISTUDIO_API_KEY';
+      targetProvider === 'gemini'
+        ? 'GEMINI_API_KEY or Gemini CLI OAuth'
+        : 'AISTUDIO_API_KEY';
     throw new ProviderResolutionError(
       `Provider "${targetProvider}" is not configured (${envName} is missing).`,
       503,
@@ -190,11 +201,59 @@ export function resolveProvider(
   return {
     provider: targetProvider,
     apiKeys,
+    oauthAccounts,
     upstreamModel,
     isClaudeAlias,
     isAuto,
+    hasExplicitProvider,
     baseUrl: config.geminiBaseUrl,
   };
+}
+
+export interface PoolTarget {
+  provider: ProviderId;
+  apiKeys: string[];
+  oauthAccounts: StoredOAuthAccount[];
+}
+
+/**
+ * Returns the ordered list of provider pools to attempt.
+ * Explicit routes (/gemini, /aistudio) stay strictly isolated; unprefixed `auto`
+ * or Claude aliases can fail over across Gemini <-> AI Studio on 429.
+ */
+export function resolvePoolTargets(
+  config: GatewayConfig,
+  resolved: ResolvedProvider,
+): PoolTarget[] {
+  const primary: PoolTarget = {
+    provider: resolved.provider,
+    apiKeys: resolved.apiKeys,
+    oauthAccounts: resolved.oauthAccounts,
+  };
+
+  if (resolved.hasExplicitProvider || (!resolved.isAuto && !resolved.isClaudeAlias)) {
+    return [primary];
+  }
+
+  const secondaryProvider: ProviderId =
+    resolved.provider === 'gemini' ? 'aistudio' : 'gemini';
+  const secondaryKeys =
+    secondaryProvider === 'gemini' ? config.geminiApiKeys : config.aistudioApiKeys;
+  const secondaryOAuth =
+    secondaryProvider === 'gemini' ? config.geminiOAuthAccounts : [];
+
+  if (secondaryKeys.length === 0 && secondaryOAuth.length === 0) {
+    return [primary];
+  }
+
+  return [
+    primary,
+    {
+      provider: secondaryProvider,
+      apiKeys: secondaryKeys,
+      oauthAccounts: secondaryOAuth,
+    },
+  ];
 }
 
 export interface FailoverResult {
