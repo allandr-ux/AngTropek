@@ -8,12 +8,19 @@ import { Hono } from 'hono';
 import type { GatewayConfig, ProviderId } from '../config.js';
 import { fetchWithQuotaFailover } from '../providers.js';
 
-interface ModelEntry {
+interface OpenAIModelEntry {
   id: string;
   object: 'model';
   created: number;
   owned_by: string;
   display_name: string;
+}
+
+interface AnthropicModelEntry {
+  type: 'model';
+  id: string;
+  display_name: string;
+  created_at: string;
 }
 
 interface GoogleModelItem {
@@ -87,12 +94,11 @@ async function fetchLiveModelsForProvider(
   return fallbackIds.map((id) => ({ id, displayName: id }));
 }
 
-async function buildModelsList(
+async function getProviderModelItems(
   config: GatewayConfig,
   scopedProvider?: ProviderId,
-): Promise<ModelEntry[]> {
-  const created = 1735689600;
-  const entries: ModelEntry[] = [];
+): Promise<Array<{ provider: ProviderId; id: string; displayName: string }>> {
+  const results: Array<{ provider: ProviderId; id: string; displayName: string }> = [];
 
   if (
     config.geminiApiKeys.length > 0 &&
@@ -108,16 +114,7 @@ async function buildModelsList(
         );
 
     for (const model of models) {
-      const id = scopedProvider ? model.id : `gemini/${model.id}`;
-      entries.push({
-        id,
-        object: 'model',
-        created,
-        owned_by: 'google-gemini',
-        display_name: scopedProvider
-          ? model.displayName
-          : `Gemini (${model.displayName})`,
-      });
+      results.push({ provider: 'gemini', id: model.id, displayName: model.displayName });
     }
   }
 
@@ -135,38 +132,80 @@ async function buildModelsList(
         );
 
     for (const model of models) {
-      const id = scopedProvider ? model.id : `aistudio/${model.id}`;
-      entries.push({
-        id,
-        object: 'model',
-        created,
-        owned_by: 'google-aistudio',
-        display_name: scopedProvider
-          ? model.displayName
-          : `AI Studio (${model.displayName})`,
-      });
+      results.push({ provider: 'aistudio', id: model.id, displayName: model.displayName });
     }
   }
 
-  return entries;
+  return results;
+}
+
+function formatOpenAIModels(
+  items: Array<{ provider: ProviderId; id: string; displayName: string }>,
+  scopedProvider?: ProviderId,
+): { object: 'list'; data: OpenAIModelEntry[] } {
+  const created = 1735689600;
+  const data: OpenAIModelEntry[] = items.map((item) => ({
+    id: scopedProvider ? item.id : `${item.provider}/${item.id}`,
+    object: 'model',
+    created,
+    owned_by: item.provider === 'gemini' ? 'google-gemini' : 'google-aistudio',
+    display_name: scopedProvider
+      ? item.displayName
+      : `${item.provider === 'gemini' ? 'Gemini' : 'AI Studio'} (${item.displayName})`,
+  }));
+  return { object: 'list', data };
+}
+
+/**
+ * Formats /v1/models using Anthropic's native schema (type, created_at, has_more, first_id, last_id)
+ * and claude-* prefixed IDs so Claude Desktop's model discovery recognizes them.
+ */
+function formatAnthropicModels(
+  items: Array<{ provider: ProviderId; id: string; displayName: string }>,
+  scopedProvider?: ProviderId,
+): {
+  data: AnthropicModelEntry[];
+  has_more: boolean;
+  first_id: string | null;
+  last_id: string | null;
+} {
+  const data: AnthropicModelEntry[] = items.map((item) => {
+    const id = scopedProvider
+      ? `claude-${scopedProvider}-${item.id}`
+      : `claude-${item.provider}-${item.id}`;
+    return {
+      type: 'model',
+      id,
+      display_name: `${item.provider === 'gemini' ? 'Gemini' : 'AI Studio'}: ${item.displayName}`,
+      created_at: '2025-01-01T00:00:00Z',
+    };
+  });
+
+  return {
+    data,
+    has_more: false,
+    first_id: data[0]?.id ?? null,
+    last_id: data[data.length - 1]?.id ?? null,
+  };
 }
 
 export function registerModelsRoutes(
   app: Hono,
   getConfig: () => GatewayConfig,
 ): void {
-  app.get('/v1/models', async (c) => {
-    const data = await buildModelsList(getConfig());
-    return c.json({ object: 'list', data });
-  });
+  const handleModels = async (
+    c: { req: { header: (name: string) => string | undefined }; json: (data: unknown) => Response },
+    scopedProvider?: ProviderId,
+  ) => {
+    const items = await getProviderModelItems(getConfig(), scopedProvider);
+    const isAnthropicClient = Boolean(c.req.header('anthropic-version'));
+    if (isAnthropicClient) {
+      return c.json(formatAnthropicModels(items, scopedProvider));
+    }
+    return c.json(formatOpenAIModels(items, scopedProvider));
+  };
 
-  app.get('/gemini/v1/models', async (c) => {
-    const data = await buildModelsList(getConfig(), 'gemini');
-    return c.json({ object: 'list', data });
-  });
-
-  app.get('/aistudio/v1/models', async (c) => {
-    const data = await buildModelsList(getConfig(), 'aistudio');
-    return c.json({ object: 'list', data });
-  });
+  app.get('/v1/models', (c) => handleModels(c));
+  app.get('/gemini/v1/models', (c) => handleModels(c, 'gemini'));
+  app.get('/aistudio/v1/models', (c) => handleModels(c, 'aistudio'));
 }

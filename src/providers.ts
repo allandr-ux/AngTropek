@@ -25,7 +25,8 @@ export class ProviderResolutionError extends Error {
 }
 
 /**
- * Strips an optional `gemini/` or `aistudio/` prefix from a model ID.
+ * Strips an optional `gemini/`, `aistudio/`, `claude-gemini-`, or `claude-aistudio-`
+ * prefix from a model ID, and maps standard `claude-*` names to Gemini models.
  */
 export function parseModelPrefix(model: string): {
   prefixedProvider?: ProviderId;
@@ -43,6 +44,24 @@ export function parseModelPrefix(model: string): {
       prefixedProvider: 'aistudio',
       upstreamModel: trimmed.slice('aistudio/'.length),
     };
+  }
+  if (trimmed.startsWith('claude-gemini-')) {
+    return {
+      prefixedProvider: 'gemini',
+      upstreamModel: trimmed.slice('claude-gemini-'.length),
+    };
+  }
+  if (trimmed.startsWith('claude-aistudio-')) {
+    return {
+      prefixedProvider: 'aistudio',
+      upstreamModel: trimmed.slice('claude-aistudio-'.length),
+    };
+  }
+  if (trimmed.startsWith('claude-')) {
+    if (trimmed.includes('haiku')) {
+      return { upstreamModel: 'gemini-2.5-flash' };
+    }
+    return { upstreamModel: 'gemini-2.5-pro' };
   }
   return { upstreamModel: trimmed };
 }

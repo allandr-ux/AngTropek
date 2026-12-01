@@ -433,3 +433,29 @@ test('fetches live models from Google /v1beta/models when override is not set', 
     globalThis.fetch = originalFetch;
   }
 });
+
+test('returns Anthropic model discovery schema with claude-* IDs when anthropic-version header is present', async () => {
+  const app = createApp(() => makeConfig());
+  const res = await app.request('/v1/models', {
+    headers: {
+      'x-api-key': 'gw-test-secret',
+      'anthropic-version': '2023-06-01',
+    },
+  });
+  assert.equal(res.status, 200);
+  const json = (await res.json()) as {
+    data: Array<{ type: string; id: string; created_at: string; display_name: string }>;
+    has_more: boolean;
+    first_id: string;
+    last_id: string;
+  };
+  assert.equal(json.has_more, false);
+  assert.equal(json.first_id, 'claude-gemini-gemini-2.5-pro');
+  assert.equal(json.last_id, 'claude-aistudio-gemini-2.5-flash');
+  assert.equal(json.data[0].type, 'model');
+  assert.equal(json.data[0].created_at, '2025-01-01T00:00:00Z');
+
+  const resolved = resolveProvider(makeConfig(), { model: 'claude-aistudio-gemini-2.5-flash' });
+  assert.equal(resolved.provider, 'aistudio');
+  assert.equal(resolved.upstreamModel, 'gemini-2.5-flash');
+});
