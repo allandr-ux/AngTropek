@@ -6,8 +6,9 @@
 
 import { Hono, type Context } from 'hono';
 import type { GatewayConfig, ProviderId } from '../config.js';
+import { formatLogKeyMask, recordRequestLog } from '../logger.js';
 import {
-  fetchWithQuotaFailover,
+  fetchWithQuotaFailoverDetailed,
   ProviderResolutionError,
   resolveProvider,
 } from '../providers.js';
@@ -62,17 +63,32 @@ export function registerOpenAIRoutes(
 
     const upstreamUrl = `${resolved.baseUrl}/v1beta/openai/${upstreamSubpath}`;
     const serializedBody = JSON.stringify(rewrittenBody);
-    const upstreamRes = await fetchWithQuotaFailover(resolved.apiKeys, (apiKey) => ({
-      url: upstreamUrl,
-      init: {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${apiKey}`,
+    const startedAt = Date.now();
+    const { response: upstreamRes, usedKey, failovers } =
+      await fetchWithQuotaFailoverDetailed(resolved.apiKeys, (apiKey) => ({
+        url: upstreamUrl,
+        init: {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${apiKey}`,
+          },
+          body: serializedBody,
         },
-        body: serializedBody,
-      },
-    }));
+      }));
+
+    recordRequestLog({
+      protocol: 'openai',
+      method: 'POST',
+      path: c.req.path,
+      provider: resolved.provider,
+      keyMask: formatLogKeyMask(usedKey),
+      requestedModel: rawModel,
+      upstreamModel: resolved.upstreamModel,
+      status: upstreamRes.status,
+      durationMs: Date.now() - startedAt,
+      failovers,
+    });
 
     const headers = new Headers(upstreamRes.headers);
     headers.delete('content-encoding');

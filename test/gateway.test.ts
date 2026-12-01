@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
 import type { GatewayConfig } from '../src/config.js';
+import { clearCooldowns, clearRequestLogs, getRequestLogs } from '../src/logger.js';
 import { resolveProvider, ProviderResolutionError } from '../src/providers.js';
 import { clearModelsCache } from '../src/routes/models.js';
+import { addProviderKey, readStoredConfig, removeProviderKey, toggleProviderKey } from '../src/store.js';
 import {
   anthropicToGeminiRequest,
   createGeminiToAnthropicStream,
@@ -383,6 +388,7 @@ test('routes /v1/messages, /v1/chat/completions, and /aistudio/v1beta/* to corre
 });
 
 test('fails over to next key within the same provider on HTTP 429', async () => {
+  clearCooldowns();
   const attemptedKeys: string[] = [];
   const originalFetch = globalThis.fetch;
 
@@ -560,5 +566,67 @@ test('falls back to next free-tier model when Claude alias hits 429 across all k
     assert.equal(attemptedUrls.length, 2);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('local config store persists keys, toggles, and removals', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'angtropek-test-'));
+  const cfgPath = path.join(tmpDir, 'config.json');
+
+  try {
+    const initial = readStoredConfig(cfgPath);
+    assert.ok(initial.gatewayKeys[0].startsWith('gw-'));
+
+    const afterAdd = addProviderKey('gemini', 'AIza-test-1', 'work', cfgPath);
+    assert.equal(afterAdd.providers.gemini.length, 1);
+    assert.equal(afterAdd.providers.gemini[0].label, 'work');
+
+    const keyId = afterAdd.providers.gemini[0].id;
+    const afterToggle = toggleProviderKey('gemini', keyId, false, cfgPath);
+    assert.equal(afterToggle.providers.gemini[0].enabled, false);
+
+    const afterRemove = removeProviderKey('gemini', keyId, cfgPath);
+    assert.equal(afterRemove.providers.gemini.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('dashboard UI and admin API serve state and manage keys', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'angtropek-dash-'));
+  const prevEnv = process.env.ANGTROPEK_CONFIG_PATH;
+  process.env.ANGTROPEK_CONFIG_PATH = path.join(tmpDir, 'config.json');
+  clearRequestLogs();
+
+  try {
+    const app = createApp(() => makeConfig());
+
+    const htmlRes = await app.request('/');
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /AngTropek AI Gateway/);
+
+    const addRes = await app.request('/api/admin/keys', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ provider: 'aistudio', key: 'AIza-local-99', label: 'personal' }),
+    });
+    assert.equal(addRes.status, 200);
+
+    const stateRes = await app.request('/api/admin/state');
+    assert.equal(stateRes.status, 200);
+    const state = (await stateRes.json()) as {
+      providers: { aistudio: Array<{ label: string }> };
+      logs: unknown[];
+    };
+    assert.equal(state.providers.aistudio[0].label, 'personal');
+    assert.ok(Array.isArray(getRequestLogs()));
+  } finally {
+    if (prevEnv === undefined) {
+      delete process.env.ANGTROPEK_CONFIG_PATH;
+    } else {
+      process.env.ANGTROPEK_CONFIG_PATH = prevEnv;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

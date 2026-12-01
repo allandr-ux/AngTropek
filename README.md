@@ -1,55 +1,30 @@
 # AngTropek AI Gateway
 
-A lightweight, zero-database API gateway for **Google Gemini** (`GEMINI_API_KEY`) and **Google AI Studio** (`AISTUDIO_API_KEY`) with separate quota isolation, deployable on **Render** or **Vercel**.
-
-Supports:
-- **Claude Desktop** (Gateway Inference Mode via `/v1/messages` Anthropic-to-Gemini translation)
-- **DeepSeek Harness (`dsh`)** & IDEs (Cursor, Cline, Continue, OpenCode) via `/v1/chat/completions`, `/v1/messages`, or `/v1beta/*`
+A local-first, **OmniRoute-style** AI gateway & router for **Google Gemini** and **Google AI Studio** with separate quota pools, automatic `429` failover + cooldowns, a built-in Web Dashboard, and Claude Desktop / DeepSeek Harness (`dsh`) / IDE support.
 
 ---
 
-## Environment Variables
+## Quick Start (Local OmniRoute Mode)
 
-| Variable | Required | Description |
-| :--- | :--- | :--- |
-| `GATEWAY_API_KEY` | Yes | Single gateway key issued to your clients (comma-separated for multiple keys). |
-| `GEMINI_API_KEY` | Yes* | Comma-separated API key(s) for your Google Gemini project quota (auto-failover on `429`). |
-| `AISTUDIO_API_KEY` | Yes* | Comma-separated API key(s) for your separate Google AI Studio project quota (auto-failover on `429`). |
-| `GEMINI_MODELS` | No | Optional override for `GET /v1/models`. When unset, `/v1/models` dynamically fetches all live `generateContent` models from Google. |
-| `AISTUDIO_MODELS` | No | Optional override for AI Studio models in `GET /v1/models`. |
-| `PORT` | No | Server port for local/Render (default: `3000`). |
+```bash
+npm install
+npm run build
+npm start
+# Or install globally as a CLI:
+npm link
+angtropek
+```
 
-*\*At least one of `GEMINI_API_KEY` or `AISTUDIO_API_KEY` must be set.*
+Open the local dashboard at **`http://localhost:20128`** to:
+- Copy your auto-generated **Gateway API Key** (`angtropek key` also prints it)
+- Add, toggle, or remove **Gemini** and **AI Studio** API keys (stored in `~/.angtropek/config.json`)
+- Edit **Claude Desktop** model aliases (`claude-opus-*`, `claude-sonnet-*`, `claude-haiku-*`) and the `429` fallback chain
+- Watch **live request logs**, latencies, and `429` key cooldowns
 
----
-
-## Quota Separation: Targeting Gemini vs. AI Studio
-
-You can target each quota in two ways:
-1. **By model prefix** (using the unified base URL):
-   - `gemini/gemini-2.5-pro` → uses `GEMINI_API_KEY`
-   - `aistudio/gemini-2.5-pro` → uses `AISTUDIO_API_KEY`
-   - Unprefixed `gemini-2.5-pro` → defaults to `GEMINI_API_KEY` (or `AISTUDIO_API_KEY` if only that is set)
-2. **By route prefix** (using separate Base URLs in clients that don't like `/` in model names):
-   - `https://your-gateway.com/gemini` → always uses `GEMINI_API_KEY`
-   - `https://your-gateway.com/aistudio` → always uses `AISTUDIO_API_KEY`
-
----
-
-## Deploying
-
-### Render
-1. Push this repo to GitHub/GitLab.
-2. Create a new **Blueprint** (uses `render.yaml`) or **Web Service** on Render:
-   - **Build Command:** `npm install && npm run build`
-   - **Start Command:** `npm start`
-   - **Health Check Path:** `/health`
-3. Add `GATEWAY_API_KEY`, `GEMINI_API_KEY`, and `AISTUDIO_API_KEY` in Environment Variables.
-
-### Vercel
-1. Import the repo into Vercel (uses `vercel.json` + `api/index.ts`).
-2. Add `GATEWAY_API_KEY`, `GEMINI_API_KEY`, and `AISTUDIO_API_KEY` in Project Settings → Environment Variables.
-3. Deploy.
+CLI commands:
+- `angtropek` or `angtropek start [--port 20128]` — start the gateway & dashboard
+- `angtropek key` — print your gateway key
+- `angtropek path` — print your config file path
 
 ---
 
@@ -61,16 +36,20 @@ You can target each quota in two ways:
 3. Set:
    - **Inference Provider:** `Gateway`
    - **Credential kind:** `Static API key`
-   - **Gateway base URL:** `https://your-gateway.onrender.com` *(or `/gemini` or `/aistudio` to pin a quota)*
-   - **Gateway API key:** `<GATEWAY_API_KEY>`
+   - **Gateway base URL:** `http://localhost:20128/gemini` *(or `/aistudio` for your AI Studio pool)*
+   - **Gateway API key:** *(copied from dashboard or `angtropek key`)*
    - **Gateway auth scheme:** `Bearer` or `x-api-key`
 4. Click **Test Connection** → **Apply Changes**, then restart Claude Desktop.
 
 ### DeepSeek Harness (`dsh`) & Other IDEs
 1. **Settings** → **Models** → **Add a custom provider**.
-2. Choose your preferred protocol:
-   - **OpenAI Chat Completions:** Base URL `https://your-gateway.onrender.com/v1`
-   - **Anthropic Messages:** Base URL `https://your-gateway.onrender.com`
-   - **Gemini API:** Base URL `https://your-gateway.onrender.com/v1beta`
-   *(Or prefix with `/gemini` / `/aistudio` to pin a specific quota.)*
-3. Enter `<GATEWAY_API_KEY>` and click **Fetch available models**.
+2. Base URL:
+   - **OpenAI Chat Completions:** `http://localhost:20128/v1`
+   - **Gemini API:** `http://localhost:20128/v1beta`
+   *(Prefix with `/gemini` or `/aistudio` to pin a specific quota.)*
+3. Enter your Gateway API key and click **Fetch available models**.
+
+---
+
+## Optional Cloud Hosting (Render / Vercel)
+Environment variables (`GATEWAY_API_KEY`, `GEMINI_API_KEY`, `AISTUDIO_API_KEY`, etc.) in `.env` or Render/Vercel dashboards override `~/.angtropek/config.json` automatically. See `render.yaml` and `vercel.json`.

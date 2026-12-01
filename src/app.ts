@@ -8,6 +8,7 @@ import { cors } from 'hono/cors';
 import { createAuthMiddleware } from './auth.js';
 import { loadConfig, type GatewayConfig } from './config.js';
 import { registerAnthropicRoutes } from './routes/anthropic.js';
+import { registerDashboardRoutes } from './routes/dashboard.js';
 import { registerGeminiRoutes } from './routes/gemini.js';
 import { registerModelsRoutes } from './routes/models.js';
 import { registerOpenAIRoutes } from './routes/openai.js';
@@ -33,7 +34,7 @@ export function createApp(
     }),
   );
 
-  // Unauthenticated health endpoint for Render/Vercel uptime checks
+  // Unauthenticated health endpoint for uptime checks
   app.get('/health', (c) => {
     const cfg = getConfig();
     return c.json({
@@ -45,18 +46,8 @@ export function createApp(
     });
   });
 
-  app.get('/', (c) => {
-    return c.json({
-      name: 'AngTropek AI Gateway',
-      endpoints: {
-        anthropic: '/v1/messages',
-        openai: '/v1/chat/completions',
-        gemini: '/v1beta/*',
-        models: '/v1/models',
-        health: '/health',
-      },
-    });
-  });
+  // Local Web Dashboard & admin API
+  registerDashboardRoutes(app);
 
   // Protect all API routes with the single gateway key
   const auth = createAuthMiddleware(getConfig);

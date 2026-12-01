@@ -5,8 +5,9 @@
 
 import { Hono, type Context } from 'hono';
 import type { GatewayConfig, ProviderId } from '../config.js';
+import { formatLogKeyMask, recordRequestLog } from '../logger.js';
 import {
-  fetchWithQuotaFailover,
+  fetchWithQuotaFailoverDetailed,
   ProviderResolutionError,
   resolveProvider,
 } from '../providers.js';
@@ -47,18 +48,33 @@ export function registerGeminiRoutes(
     const body = hasBody ? await c.req.arrayBuffer() : undefined;
     const contentType = c.req.header('content-type');
 
-    const upstreamRes = await fetchWithQuotaFailover(resolved.apiKeys, (apiKey) => {
-      const headers = new Headers();
-      if (contentType) headers.set('content-type', contentType);
-      headers.set('x-goog-api-key', apiKey);
-      return {
-        url: upstreamUrl,
-        init: {
-          method,
-          headers,
-          body,
-        },
-      };
+    const startedAt = Date.now();
+    const { response: upstreamRes, usedKey, failovers } =
+      await fetchWithQuotaFailoverDetailed(resolved.apiKeys, (apiKey) => {
+        const headers = new Headers();
+        if (contentType) headers.set('content-type', contentType);
+        headers.set('x-goog-api-key', apiKey);
+        return {
+          url: upstreamUrl,
+          init: {
+            method,
+            headers,
+            body,
+          },
+        };
+      });
+
+    recordRequestLog({
+      protocol: 'gemini',
+      method,
+      path: c.req.path,
+      provider: resolved.provider,
+      keyMask: formatLogKeyMask(usedKey),
+      requestedModel: upstreamPath.split('/').pop() || 'gemini',
+      upstreamModel: upstreamPath.split('/').pop() || 'gemini',
+      status: upstreamRes.status,
+      durationMs: Date.now() - startedAt,
+      failovers,
     });
 
     const resHeaders = new Headers(upstreamRes.headers);

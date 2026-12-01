@@ -4,6 +4,9 @@
   "description": "Lightweight API gateway for Google Gemini and AI Studio with Anthropic, OpenAI, and Gemini protocol support.",
   "type": "module",
   "main": "dist/src/server.js",
+  "bin": {
+    "angtropek": "./dist/src/cli.js"
+  },
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",

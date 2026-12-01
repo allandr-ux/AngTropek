@@ -5,6 +5,7 @@
  */
 
 import type { GatewayConfig, ProviderId } from './config.js';
+import { markKeyCooldown, orderKeysByHealth } from './logger.js';
 
 export interface ResolvedProvider {
   provider: ProviderId;
@@ -146,28 +147,52 @@ export function resolveProvider(
   };
 }
 
+export interface FailoverResult {
+  response: Response;
+  usedKey: string;
+  failovers: number;
+}
+
 /**
- * Executes an upstream fetch across a provider's key pool, failing over
- * to the next key in the same pool whenever upstream returns HTTP 429 (quota/rate limit).
+ * Executes an upstream fetch across a provider's key pool, prioritizing healthy
+ * (non-cooldown) keys and failing over on HTTP 429 (quota/rate limit).
  */
+export async function fetchWithQuotaFailoverDetailed(
+  apiKeys: string[],
+  makeRequest: (apiKey: string) => { url: string; init: RequestInit },
+): Promise<FailoverResult> {
+  const orderedKeys = orderKeysByHealth(apiKeys);
+  let lastResponse: Response | undefined;
+  let lastKey = orderedKeys[0] ?? '';
+  let failovers = 0;
+
+  for (let i = 0; i < orderedKeys.length; i += 1) {
+    const currentKey = orderedKeys[i];
+    lastKey = currentKey;
+    const { url, init } = makeRequest(currentKey);
+    const res = await fetch(url, init);
+    lastResponse = res;
+
+    if (res.status === 429) {
+      markKeyCooldown(currentKey);
+      if (i < orderedKeys.length - 1) {
+        failovers += 1;
+        // Drain the 429 body before retrying with the next key
+        await res.body?.cancel().catch(() => undefined);
+        continue;
+      }
+    }
+
+    return { response: res, usedKey: currentKey, failovers };
+  }
+
+  return { response: lastResponse!, usedKey: lastKey, failovers };
+}
+
 export async function fetchWithQuotaFailover(
   apiKeys: string[],
   makeRequest: (apiKey: string) => { url: string; init: RequestInit },
 ): Promise<Response> {
-  let lastResponse: Response | undefined;
-
-  for (let i = 0; i < apiKeys.length; i += 1) {
-    const { url, init } = makeRequest(apiKeys[i]);
-    const res = await fetch(url, init);
-    lastResponse = res;
-
-    if (res.status !== 429 || i === apiKeys.length - 1) {
-      return res;
-    }
-
-    // Drain the 429 body before retrying with the next key
-    await res.body?.cancel().catch(() => undefined);
-  }
-
-  return lastResponse!;
+  const { response } = await fetchWithQuotaFailoverDetailed(apiKeys, makeRequest);
+  return response;
 }

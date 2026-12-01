@@ -5,8 +5,10 @@
 
 import { Hono, type Context } from 'hono';
 import type { GatewayConfig, ProviderId } from '../config.js';
+import { formatLogKeyMask, recordRequestLog } from '../logger.js';
 import {
   fetchWithQuotaFailover,
+  fetchWithQuotaFailoverDetailed,
   ProviderResolutionError,
   resolveProvider,
 } from '../providers.js';
@@ -75,11 +77,14 @@ export function registerAnthropicRoutes(
 
     let upstreamRes: Response | undefined;
     let usedModel = resolved.upstreamModel;
+    let usedKey = '';
+    let totalFailovers = 0;
+    const startedAt = Date.now();
 
     for (const modelName of candidateModels) {
       usedModel = modelName;
       const upstreamUrl = `${resolved.baseUrl}/v1beta/models/${encodeURIComponent(modelName)}:${action}`;
-      upstreamRes = await fetchWithQuotaFailover(resolved.apiKeys, (apiKey) => ({
+      const result = await fetchWithQuotaFailoverDetailed(resolved.apiKeys, (apiKey) => ({
         url: upstreamUrl,
         init: {
           method: 'POST',
@@ -90,11 +95,27 @@ export function registerAnthropicRoutes(
           body: geminiPayload,
         },
       }));
+      upstreamRes = result.response;
+      usedKey = result.usedKey;
+      totalFailovers += result.failovers;
 
       if (upstreamRes.status !== 429 && upstreamRes.status !== 404) {
         break;
       }
     }
+
+    recordRequestLog({
+      protocol: 'anthropic',
+      method: 'POST',
+      path: c.req.path,
+      provider: resolved.provider,
+      keyMask: formatLogKeyMask(usedKey),
+      requestedModel: body.model,
+      upstreamModel: usedModel,
+      status: upstreamRes?.status ?? 502,
+      durationMs: Date.now() - startedAt,
+      failovers: totalFailovers,
+    });
 
     if (!upstreamRes || !upstreamRes.ok) {
       const status = upstreamRes?.status ?? 502;
