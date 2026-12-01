@@ -438,7 +438,7 @@ test('fetches live models from Google /v1beta/models when override is not set', 
   }
 });
 
-test('returns Anthropic model discovery schema with claude-* IDs when anthropic-version header is present', async () => {
+test('returns Anthropic model discovery schema with real Gemini and AI Studio IDs when anthropic-version header is present', async () => {
   const app = createApp(() => makeConfig());
   const res = await app.request('/v1/models', {
     headers: {
@@ -454,9 +454,10 @@ test('returns Anthropic model discovery schema with claude-* IDs when anthropic-
     last_id: string;
   };
   assert.equal(json.has_more, false);
-  assert.equal(json.first_id, 'claude-opus-4-5');
-  assert.equal(json.last_id, 'claude-haiku-4-5');
+  assert.equal(json.first_id, 'gemini/gemini-3.5-flash-lite');
+  assert.equal(json.last_id, 'aistudio/gemini-3.5-flash-lite');
   assert.equal(json.data[0].type, 'model');
+  assert.equal(json.data[0].display_name, 'Gemini: gemini-3.5-flash-lite');
   assert.equal(json.data[0].created_at, '2025-10-01T00:00:00Z');
 
   const resolvedSonnet = resolveProvider(makeConfig(), { model: 'claude-sonnet-4-5' });

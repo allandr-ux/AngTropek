@@ -158,40 +158,29 @@ function formatOpenAIModels(
 
 /**
  * Formats /v1/models using Anthropic's native schema (type, created_at, has_more, first_id, last_id)
- * and standard claude-* model IDs so Claude Desktop's model discovery accepts them.
+ * with the real Gemini and AI Studio model IDs and display names.
  */
-function formatAnthropicModels(): {
+function formatAnthropicModels(
+  items: Array<{ provider: ProviderId; id: string; displayName: string }>,
+  scopedProvider?: ProviderId,
+): {
   data: AnthropicModelEntry[];
   has_more: boolean;
-  first_id: string;
-  last_id: string;
+  first_id: string | null;
+  last_id: string | null;
 } {
-  const data: AnthropicModelEntry[] = [
-    {
-      type: 'model',
-      id: 'claude-opus-4-5',
-      display_name: 'Claude Opus 4.5 (Gemini Pro)',
-      created_at: '2025-10-01T00:00:00Z',
-    },
-    {
-      type: 'model',
-      id: 'claude-sonnet-4-5',
-      display_name: 'Claude Sonnet 4.5 (Gemini Pro)',
-      created_at: '2025-10-01T00:00:00Z',
-    },
-    {
-      type: 'model',
-      id: 'claude-haiku-4-5',
-      display_name: 'Claude Haiku 4.5 (Gemini Flash)',
-      created_at: '2025-10-01T00:00:00Z',
-    },
-  ];
+  const data: AnthropicModelEntry[] = items.map((item) => ({
+    type: 'model',
+    id: scopedProvider ? item.id : `${item.provider}/${item.id}`,
+    display_name: `${item.provider === 'gemini' ? 'Gemini' : 'AI Studio'}: ${item.displayName}`,
+    created_at: '2025-10-01T00:00:00Z',
+  }));
 
   return {
     data,
     has_more: false,
-    first_id: data[0].id,
-    last_id: data[data.length - 1].id,
+    first_id: data[0]?.id ?? null,
+    last_id: data[data.length - 1]?.id ?? null,
   };
 }
 
@@ -203,13 +192,13 @@ export function registerModelsRoutes(
     c: { req: { header: (name: string) => string | undefined }; json: (data: unknown) => Response },
     scopedProvider?: ProviderId,
   ) => {
+    const items = await getProviderModelItems(getConfig(), scopedProvider);
     const userAgent = c.req.header('user-agent') ?? '';
     const isAnthropicClient =
       Boolean(c.req.header('anthropic-version')) || /claude/i.test(userAgent);
     if (isAnthropicClient) {
-      return c.json(formatAnthropicModels());
+      return c.json(formatAnthropicModels(items, scopedProvider));
     }
-    const items = await getProviderModelItems(getConfig(), scopedProvider);
     return c.json(formatOpenAIModels(items, scopedProvider));
   };
 
