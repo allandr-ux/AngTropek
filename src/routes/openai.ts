@@ -9,6 +9,7 @@ import type { GatewayConfig, ProviderId } from '../config.js';
 import { formatLogKeyMask, recordRequestLog } from '../logger.js';
 import {
   fetchWithQuotaFailoverDetailed,
+  getAutoModelSequence,
   ProviderResolutionError,
   resolveProvider,
 } from '../providers.js';
@@ -40,9 +41,10 @@ export function registerOpenAIRoutes(
       );
     }
 
+    const config = getConfig();
     let resolved;
     try {
-      resolved = resolveProvider(getConfig(), {
+      resolved = resolveProvider(config, {
         explicitProvider,
         model: rawModel,
       });
@@ -56,26 +58,47 @@ export function registerOpenAIRoutes(
       throw err;
     }
 
-    const rewrittenBody = {
-      ...body,
-      model: resolved.upstreamModel,
-    };
+    const candidateModels = resolved.isAuto
+      ? getAutoModelSequence(config.freeTierFallbackModels)
+      : [resolved.upstreamModel];
 
     const upstreamUrl = `${resolved.baseUrl}/v1beta/openai/${upstreamSubpath}`;
-    const serializedBody = JSON.stringify(rewrittenBody);
     const startedAt = Date.now();
-    const { response: upstreamRes, usedKey, failovers } =
-      await fetchWithQuotaFailoverDetailed(resolved.apiKeys, (apiKey) => ({
-        url: upstreamUrl,
-        init: {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            authorization: `Bearer ${apiKey}`,
+    let upstreamRes: Response | undefined;
+    let usedModel = resolved.upstreamModel;
+    let usedKey = '';
+    let totalFailovers = 0;
+
+    for (const modelName of candidateModels) {
+      usedModel = modelName;
+      const serializedBody = JSON.stringify({
+        ...body,
+        model: modelName,
+      });
+      const result = await fetchWithQuotaFailoverDetailed(
+        resolved.apiKeys,
+        (apiKey) => ({
+          url: upstreamUrl,
+          init: {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${apiKey}`,
+            },
+            body: serializedBody,
           },
-          body: serializedBody,
-        },
-      }));
+        }),
+      );
+      upstreamRes = result.response;
+      usedKey = result.usedKey;
+      totalFailovers += result.failovers;
+
+      if (upstreamRes.status !== 429 && upstreamRes.status !== 404) {
+        break;
+      }
+    }
+
+    const finalRes = upstreamRes!;
 
     recordRequestLog({
       protocol: 'openai',
@@ -84,19 +107,20 @@ export function registerOpenAIRoutes(
       provider: resolved.provider,
       keyMask: formatLogKeyMask(usedKey),
       requestedModel: rawModel,
-      upstreamModel: resolved.upstreamModel,
-      status: upstreamRes.status,
+      upstreamModel: usedModel,
+      status: finalRes.status,
       durationMs: Date.now() - startedAt,
-      failovers,
+      failovers: totalFailovers,
     });
 
-    const headers = new Headers(upstreamRes.headers);
+    const headers = new Headers(finalRes.headers);
     headers.delete('content-encoding');
     headers.delete('content-length');
     headers.set('x-gateway-provider', resolved.provider);
+    headers.set('x-gateway-model', usedModel);
 
-    return new Response(upstreamRes.body, {
-      status: upstreamRes.status,
+    return new Response(finalRes.body, {
+      status: finalRes.status,
       headers,
     });
   };

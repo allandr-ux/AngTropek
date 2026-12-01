@@ -142,17 +142,52 @@ async function getProviderModelItems(
 function formatOpenAIModels(
   items: Array<{ provider: ProviderId; id: string; displayName: string }>,
   scopedProvider?: ProviderId,
+  config?: GatewayConfig,
 ): { object: 'list'; data: OpenAIModelEntry[] } {
   const created = 1735689600;
-  const data: OpenAIModelEntry[] = items.map((item) => ({
-    id: scopedProvider ? item.id : `${item.provider}/${item.id}`,
-    object: 'model',
-    created,
-    owned_by: item.provider === 'gemini' ? 'google-gemini' : 'google-aistudio',
-    display_name: scopedProvider
-      ? item.displayName
-      : `${item.provider === 'gemini' ? 'Gemini' : 'AI Studio'} (${item.displayName})`,
-  }));
+  const autoEntries: OpenAIModelEntry[] = [];
+
+  if (scopedProvider) {
+    autoEntries.push({
+      id: 'auto',
+      object: 'model',
+      created,
+      owned_by: scopedProvider === 'gemini' ? 'google-gemini' : 'google-aistudio',
+      display_name: 'Auto (Cycle Free-Tier Models)',
+    });
+  } else {
+    if (config && config.geminiApiKeys.length > 0) {
+      autoEntries.push({
+        id: 'gemini/auto',
+        object: 'model',
+        created,
+        owned_by: 'google-gemini',
+        display_name: 'Gemini: Auto (Cycle Models)',
+      });
+    }
+    if (config && config.aistudioApiKeys.length > 0) {
+      autoEntries.push({
+        id: 'aistudio/auto',
+        object: 'model',
+        created,
+        owned_by: 'google-aistudio',
+        display_name: 'AI Studio: Auto (Cycle Models)',
+      });
+    }
+  }
+
+  const data: OpenAIModelEntry[] = [
+    ...autoEntries,
+    ...items.map((item) => ({
+      id: scopedProvider ? item.id : `${item.provider}/${item.id}`,
+      object: 'model' as const,
+      created,
+      owned_by: item.provider === 'gemini' ? 'google-gemini' : 'google-aistudio',
+      display_name: scopedProvider
+        ? item.displayName
+        : `${item.provider === 'gemini' ? 'Gemini' : 'AI Studio'} (${item.displayName})`,
+    })),
+  ];
   return { object: 'list', data };
 }
 
@@ -211,7 +246,7 @@ export function registerModelsRoutes(
       return c.json(formatAnthropicModels(config));
     }
     const items = await getProviderModelItems(config, scopedProvider);
-    return c.json(formatOpenAIModels(items, scopedProvider));
+    return c.json(formatOpenAIModels(items, scopedProvider, config));
   };
 
   app.get('/v1/models', (c) => handleModels(c));

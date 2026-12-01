@@ -6,7 +6,7 @@ import test from 'node:test';
 import { createApp } from '../src/app.js';
 import type { GatewayConfig } from '../src/config.js';
 import { clearCooldowns, clearRequestLogs, getRequestLogs } from '../src/logger.js';
-import { resolveProvider, ProviderResolutionError } from '../src/providers.js';
+import { resolveProvider, resetAutoCycleCursor, ProviderResolutionError } from '../src/providers.js';
 import { clearModelsCache } from '../src/routes/models.js';
 import { addProviderKey, readStoredConfig, removeProviderKey, toggleProviderKey } from '../src/store.js';
 import {
@@ -85,7 +85,13 @@ test('models endpoint separates gemini and aistudio quotas', async () => {
   const allJson = (await allRes.json()) as { data: Array<{ id: string }> };
   assert.deepEqual(
     allJson.data.map((m) => m.id),
-    ['gemini/gemini-3.5-flash-lite', 'gemini/gemini-3.8-flash', 'aistudio/gemini-3.5-flash-lite'],
+    [
+      'gemini/auto',
+      'aistudio/auto',
+      'gemini/gemini-3.5-flash-lite',
+      'gemini/gemini-3.8-flash',
+      'aistudio/gemini-3.5-flash-lite',
+    ],
   );
 
   const aistudioRes = await app.request('/aistudio/v1/models', {
@@ -94,7 +100,7 @@ test('models endpoint separates gemini and aistudio quotas', async () => {
   const aistudioJson = (await aistudioRes.json()) as { data: Array<{ id: string }> };
   assert.deepEqual(
     aistudioJson.data.map((m) => m.id),
-    ['gemini-3.5-flash-lite'],
+    ['auto', 'gemini-3.5-flash-lite'],
   );
 });
 
@@ -480,7 +486,7 @@ test('fetches live models from Google /v1beta/models when override is not set', 
     const json = (await res.json()) as { data: Array<{ id: string }> };
     assert.deepEqual(
       json.data.map((m) => m.id),
-      ['gemini/gemini-2.5-pro'],
+      ['gemini/auto', 'gemini/gemini-2.5-pro'],
     );
   } finally {
     clearModelsCache();
@@ -628,5 +634,73 @@ test('dashboard UI and admin API serve state and manage keys', async () => {
       process.env.ANGTROPEK_CONFIG_PATH = prevEnv;
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('auto model cycles round-robin across requests and fails over on 429 in OpenAI and Anthropic routes', async () => {
+  resetAutoCycleCursor();
+  const seenOpenAIModels: string[] = [];
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/v1beta/openai/chat/completions')) {
+      const parsed = JSON.parse(init?.body as string) as { model: string };
+      seenOpenAIModels.push(parsed.model);
+      if (parsed.model === 'gemini-3.5-flash-lite') {
+        return new Response(JSON.stringify({ error: { message: '429' } }), { status: 429 });
+      }
+      return new Response(JSON.stringify({ id: 'chatcmpl-1', choices: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: 'Auto OK' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 2 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const app = createApp(() => makeConfig());
+
+    // 1. OpenAI route with aistudio/auto: starts at gemini-3.5-flash-lite (429) -> cycles to gemini-3.8-flash (200)
+    const oaRes = await app.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer gw-test-secret',
+      },
+      body: JSON.stringify({
+        model: 'aistudio/auto',
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    assert.equal(oaRes.status, 200);
+    assert.equal(oaRes.headers.get('x-gateway-provider'), 'aistudio');
+    assert.equal(oaRes.headers.get('x-gateway-model'), 'gemini-3.8-flash');
+    assert.deepEqual(seenOpenAIModels, ['gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+
+    // 2. Anthropic route with auto: round-robin cursor advances to next model (gemini-3.8-flash)
+    const antRes = await app.request('/v1/messages', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': 'gw-test-secret',
+      },
+      body: JSON.stringify({
+        model: 'auto',
+        max_tokens: 32,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    assert.equal(antRes.status, 200);
+    assert.equal(antRes.headers.get('x-gateway-model'), 'gemini-3.8-flash');
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

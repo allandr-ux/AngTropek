@@ -9,6 +9,7 @@ import { formatLogKeyMask, recordRequestLog } from '../logger.js';
 import {
   fetchWithQuotaFailover,
   fetchWithQuotaFailoverDetailed,
+  getAutoModelSequence,
   ProviderResolutionError,
   resolveProvider,
 } from '../providers.js';
@@ -70,10 +71,12 @@ export function registerAnthropicRoutes(
     const action = isStream ? 'streamGenerateContent?alt=sse' : 'generateContent';
     const geminiPayload = JSON.stringify(anthropicToGeminiRequest(body));
 
-    // For Claude Desktop aliases, fall back across free-tier models if all keys return 429 or 404
-    const candidateModels = resolved.isClaudeAlias
-      ? Array.from(new Set([resolved.upstreamModel, ...config.freeTierFallbackModels]))
-      : [resolved.upstreamModel];
+    // Cycle through fallback models when `auto` or a Claude Desktop alias is used
+    const candidateModels = resolved.isAuto
+      ? getAutoModelSequence(config.freeTierFallbackModels)
+      : resolved.isClaudeAlias
+        ? Array.from(new Set([resolved.upstreamModel, ...config.freeTierFallbackModels]))
+        : [resolved.upstreamModel];
 
     let upstreamRes: Response | undefined;
     let usedModel = resolved.upstreamModel;

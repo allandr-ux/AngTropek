@@ -194,7 +194,7 @@ export const DASHBOARD_HTML = `<!doctype html>
             <input id="aliasHaiku" class="mono" />
           </div>
           <div>
-            <div class="muted">429 Fallback Chain (comma-sep)</div>
+            <div class="muted">Auto Cycle &amp; 429 Fallback Models</div>
             <input id="fallbackModels" class="mono" />
           </div>
         </div>
@@ -305,7 +305,7 @@ export const DASHBOARD_HTML = `<!doctype html>
         box.textContent =
           'OpenAI-compatible Base URL: ' + origin + '/v1\\n' +
           'API Key:                    ' + key + '\\n' +
-          'Models:                     gemini/gemini-3.5-flash-lite, aistudio/gemini-3.8-flash';
+          'Auto-cycle Models:          auto, gemini/auto, aistudio/auto';
       }
     }
 

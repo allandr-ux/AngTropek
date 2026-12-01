@@ -12,7 +12,25 @@ export interface ResolvedProvider {
   apiKeys: string[];
   upstreamModel: string;
   isClaudeAlias: boolean;
+  isAuto: boolean;
   baseUrl: string;
+}
+
+let autoCycleCursor = 0;
+
+/**
+ * Returns a rotated copy of the fallback/auto model list starting from an
+ * advancing round-robin cursor so `auto` spreads load and cycles on 429/404.
+ */
+export function getAutoModelSequence(models: string[]): string[] {
+  if (models.length <= 1) return [...models];
+  const start = autoCycleCursor % models.length;
+  autoCycleCursor = (autoCycleCursor + 1) % models.length;
+  return [...models.slice(start), ...models.slice(0, start)];
+}
+
+export function resetAutoCycleCursor(): void {
+  autoCycleCursor = 0;
 }
 
 export class ProviderResolutionError extends Error {
@@ -34,29 +52,57 @@ export function parseModelPrefix(
   model: string,
   config?: Pick<
     GatewayConfig,
-    'claudeOpusModel' | 'claudeSonnetModel' | 'claudeHaikuModel'
+    'claudeOpusModel' | 'claudeSonnetModel' | 'claudeHaikuModel' | 'freeTierFallbackModels'
   >,
 ): {
   prefixedProvider?: ProviderId;
   upstreamModel: string;
   isClaudeAlias: boolean;
+  isAuto: boolean;
 } {
   let trimmed = model.trim();
   if (trimmed.startsWith('anthropic/')) {
     trimmed = trimmed.slice('anthropic/'.length);
   }
   if (trimmed.startsWith('gemini/')) {
+    const rest = trimmed.slice('gemini/'.length);
+    if (rest === 'auto') {
+      return {
+        prefixedProvider: 'gemini',
+        upstreamModel: config?.freeTierFallbackModels[0] ?? 'gemini-3.5-flash-lite',
+        isClaudeAlias: false,
+        isAuto: true,
+      };
+    }
     return {
       prefixedProvider: 'gemini',
-      upstreamModel: trimmed.slice('gemini/'.length),
+      upstreamModel: rest,
       isClaudeAlias: false,
+      isAuto: false,
     };
   }
   if (trimmed.startsWith('aistudio/')) {
+    const rest = trimmed.slice('aistudio/'.length);
+    if (rest === 'auto') {
+      return {
+        prefixedProvider: 'aistudio',
+        upstreamModel: config?.freeTierFallbackModels[0] ?? 'gemini-3.5-flash-lite',
+        isClaudeAlias: false,
+        isAuto: true,
+      };
+    }
     return {
       prefixedProvider: 'aistudio',
-      upstreamModel: trimmed.slice('aistudio/'.length),
+      upstreamModel: rest,
       isClaudeAlias: false,
+      isAuto: false,
+    };
+  }
+  if (trimmed === 'auto') {
+    return {
+      upstreamModel: config?.freeTierFallbackModels[0] ?? 'gemini-3.5-flash-lite',
+      isClaudeAlias: false,
+      isAuto: true,
     };
   }
   if (trimmed.startsWith('claude-')) {
@@ -64,20 +110,23 @@ export function parseModelPrefix(
       return {
         upstreamModel: config?.claudeHaikuModel ?? 'gemini-2.5-flash-lite',
         isClaudeAlias: true,
+        isAuto: false,
       };
     }
     if (trimmed.includes('opus')) {
       return {
         upstreamModel: config?.claudeOpusModel ?? 'gemini-3.8-flash',
         isClaudeAlias: true,
+        isAuto: false,
       };
     }
     return {
       upstreamModel: config?.claudeSonnetModel ?? 'gemini-3.5-flash-lite',
       isClaudeAlias: true,
+      isAuto: false,
     };
   }
-  return { upstreamModel: trimmed, isClaudeAlias: false };
+  return { upstreamModel: trimmed, isClaudeAlias: false, isAuto: false };
 }
 
 /**
@@ -91,9 +140,9 @@ export function resolveProvider(
     model?: string;
   } = {},
 ): ResolvedProvider {
-  const { prefixedProvider, upstreamModel, isClaudeAlias } = options.model
+  const { prefixedProvider, upstreamModel, isClaudeAlias, isAuto } = options.model
     ? parseModelPrefix(options.model, config)
-    : { prefixedProvider: undefined, upstreamModel: '', isClaudeAlias: false };
+    : { prefixedProvider: undefined, upstreamModel: '', isClaudeAlias: false, isAuto: false };
 
   if (
     options.explicitProvider &&
@@ -143,6 +192,7 @@ export function resolveProvider(
     apiKeys,
     upstreamModel,
     isClaudeAlias,
+    isAuto,
     baseUrl: config.geminiBaseUrl,
   };
 }
