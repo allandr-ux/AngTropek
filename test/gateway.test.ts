@@ -6,7 +6,11 @@ import test from 'node:test';
 import { createApp } from '../src/app.js';
 import type { GatewayConfig } from '../src/config.js';
 import { clearCooldowns, clearRequestLogs, getRequestLogs } from '../src/logger.js';
-import { importGeminiCliCredsFromFile } from '../src/geminiOAuth.js';
+import {
+  completeGeminiOAuthFlow,
+  importGeminiCliCredsFromFile,
+  startGeminiOAuthFlow,
+} from '../src/geminiOAuth.js';
 import { resolveProvider, resetAutoCycleCursor, ProviderResolutionError } from '../src/providers.js';
 import { clearModelsCache } from '../src/routes/models.js';
 import { addProviderKey, readStoredConfig, removeProviderKey, toggleProviderKey } from '../src/store.js';
@@ -792,6 +796,68 @@ test('imports Gemini CLI oauth_creds.json, routes to cloudcode-pa, and fails ove
     assert.ok(calledUrls.some((u) => u.includes('cloudcode-pa.googleapis.com/v1internal:loadCodeAssist')));
     assert.ok(calledUrls.some((u) => u.includes('cloudcode-pa.googleapis.com/v1internal:generateContent')));
     assert.ok(calledUrls.some((u) => u.includes('/v1beta/openai/chat/completions')));
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevCfg === undefined) {
+      delete process.env.ANGTROPEK_CONFIG_PATH;
+    } else {
+      process.env.ANGTROPEK_CONFIG_PATH = prevCfg;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('supports PKCE OAuth start and manual paste exchange for multiple Google accounts', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'angtropek-pkce-'));
+  const cfgPath = path.join(tmpDir, 'config.json');
+  const prevCfg = process.env.ANGTROPEK_CONFIG_PATH;
+  process.env.ANGTROPEK_CONFIG_PATH = cfgPath;
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('oauth2.googleapis.com/token')) {
+      return new Response(
+        JSON.stringify({
+          access_token: 'ya29.new-account',
+          refresh_token: '1//new-refresh',
+          expires_in: 3600,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(JSON.stringify({ email: 'second@gmail.com' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const started = startGeminiOAuthFlow({
+      origin: 'http://localhost:20129',
+      clientId: 'test-client-id.apps.googleusercontent.com',
+      label: 'account-2',
+    });
+    assert.match(started.authUrl, /accounts\.google\.com\/o\/oauth2\/v2\/auth/);
+    assert.match(started.authUrl, /code_challenge=/);
+
+    const pastedUrl = `http://localhost:20129/api/admin/gemini-oauth/callback?code=4/test-auth-code&state=${started.state}`;
+    const exchanged = await completeGeminiOAuthFlow({ input: pastedUrl });
+    assert.equal(exchanged.ok, true);
+    assert.equal(exchanged.label, 'account-2');
+
+    // Also test pasting raw oauth_creds.json directly
+    const jsonRes = await completeGeminiOAuthFlow({
+      input: JSON.stringify({
+        access_token: 'ya29.pasted-json',
+        refresh_token: '1//pasted-refresh',
+      }),
+      label: 'account-3',
+    });
+    assert.equal(jsonRes.ok, true);
+
+    const stored = readStoredConfig(cfgPath);
+    assert.equal(stored.providers.geminiOAuth.length, 2);
   } finally {
     globalThis.fetch = originalFetch;
     if (prevCfg === undefined) {

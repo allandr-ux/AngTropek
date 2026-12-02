@@ -229,12 +229,22 @@ export const DASHBOARD_HTML = `<!doctype html>
         Gemini CLI OAuth Pool (Separate Free Quota)
         <span class="row">
           <span class="muted" id="oauthCount"></span>
-          <button class="sm primary" onclick="importGeminiCli()">Import ~/.gemini/oauth_creds.json</button>
+          <button class="sm" onclick="importGeminiCli()">Import ~/.gemini/oauth_creds.json</button>
         </span>
       </h2>
       <div class="muted" style="margin-bottom:10px">
-        Uses <span class="mono">cloudcode-pa.googleapis.com</span> — separate free quota from AI Studio. Run <span class="mono">npx @google/gemini-cli</span> and sign in with Google, then click Import.
+        Add multiple Google accounts for separate free quotas. Click <strong>Open Google Sign-In</strong>, log in, and either let it auto-connect or paste the callback URL / auth code / <span class="mono">oauth_creds.json</span> below.
       </div>
+      <div class="grid" style="grid-template-columns:1fr 1fr 1fr auto;gap:8px;margin-bottom:8px">
+        <input id="oauthClientId" placeholder="Google OAuth Client ID (auto-filled if set)" class="mono" />
+        <input id="oauthClientSecret" type="password" placeholder="Client Secret (optional)" class="mono" />
+        <input id="oauthLabel" placeholder="Account label (optional)" />
+        <button class="primary" type="button" onclick="openGoogleSignIn()">Open Google Sign-In</button>
+      </div>
+      <form class="row" onsubmit="exchangeOAuth(event)" style="margin-bottom:8px">
+        <input id="oauthPasteInput" placeholder="Paste redirect URL, auth code, or oauth_creds.json string..." class="mono" required />
+        <button class="primary" type="submit">Connect Account</button>
+      </form>
       <div id="oauthMsg" class="muted" style="margin-bottom:8px"></div>
       <div class="key-list" id="oauthList"></div>
     </div>
@@ -399,6 +409,9 @@ export const DASHBOARD_HTML = `<!doctype html>
       document.getElementById('aliasSonnet').value = state.claudeAliases.sonnet;
       document.getElementById('aliasHaiku').value = state.claudeAliases.haiku;
       document.getElementById('fallbackModels').value = state.freeTierFallbackModels.join(', ');
+      if (state.oauthClient?.clientId && !document.getElementById('oauthClientId').value) {
+        document.getElementById('oauthClientId').value = state.oauthClient.clientId;
+      }
       renderKeyPool('gemini', state.providers.gemini);
       renderKeyPool('aistudio', state.providers.aistudio);
       renderOAuthPool(state.providers.geminiOAuth || []);
@@ -439,6 +452,65 @@ export const DASHBOARD_HTML = `<!doctype html>
         );
       }).join('');
     }
+
+    let lastOAuthState = '';
+
+    async function openGoogleSignIn() {
+      const msgEl = document.getElementById('oauthMsg');
+      const res = await fetch('/api/admin/gemini-oauth/start', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          clientId: document.getElementById('oauthClientId').value.trim(),
+          clientSecret: document.getElementById('oauthClientSecret').value.trim(),
+          label: document.getElementById('oauthLabel').value.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        msgEl.textContent = data.error || 'Could not start OAuth flow.';
+        msgEl.style.color = 'var(--red)';
+        return;
+      }
+      lastOAuthState = data.state;
+      msgEl.textContent = 'Opened Google Sign-In tab. Complete login, or paste the redirect URL/code below.';
+      msgEl.style.color = 'var(--muted)';
+      window.open(data.authUrl, '_blank', 'noopener');
+    }
+
+    async function exchangeOAuth(e) {
+      e.preventDefault();
+      const msgEl = document.getElementById('oauthMsg');
+      const inputEl = document.getElementById('oauthPasteInput');
+      const res = await fetch('/api/admin/gemini-oauth/exchange', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          input: inputEl.value,
+          state: lastOAuthState || undefined,
+          label: document.getElementById('oauthLabel').value.trim(),
+          clientId: document.getElementById('oauthClientId').value.trim(),
+          clientSecret: document.getElementById('oauthClientSecret').value.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        msgEl.textContent = data.error || 'Failed to connect account.';
+        msgEl.style.color = 'var(--red)';
+        return;
+      }
+      inputEl.value = '';
+      document.getElementById('oauthLabel').value = '';
+      msgEl.textContent = 'Connected account: ' + data.label;
+      msgEl.style.color = 'var(--green)';
+      await refreshAll();
+    }
+
+    window.addEventListener('message', (ev) => {
+      if (ev.data?.type === 'angtropek-oauth-done') {
+        refreshAll();
+      }
+    });
 
     async function importGeminiCli() {
       const msgEl = document.getElementById('oauthMsg');

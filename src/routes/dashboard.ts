@@ -6,7 +6,12 @@
 import crypto from 'node:crypto';
 import { Hono } from 'hono';
 import type { ProviderId } from '../config.js';
-import { importGeminiCliCredsFromFile } from '../geminiOAuth.js';
+import {
+  completeGeminiOAuthFlow,
+  importGeminiCliCredsFromFile,
+  resolveOAuthClientCredentials,
+  startGeminiOAuthFlow,
+} from '../geminiOAuth.js';
 import {
   clearRequestLogs,
   getKeyCooldownRemainingMs,
@@ -44,10 +49,15 @@ export function registerDashboardRoutes(app: Hono): void {
         cooldownSec: Math.ceil(getKeyCooldownRemainingMs(item.key) / 1000),
       }));
 
+    const oauthCreds = resolveOAuthClientCredentials();
     return c.json({
       configPath: getDefaultConfigPath(),
       port: stored.port,
       gatewayKeys: stored.gatewayKeys,
+      oauthClient: {
+        clientId: oauthCreds.clientId || '',
+        hasSecret: Boolean(oauthCreds.clientSecret),
+      },
       providers: {
         gemini: mapPool(stored.providers.gemini),
         aistudio: mapPool(stored.providers.aistudio),
@@ -178,5 +188,96 @@ export function registerDashboardRoutes(app: Hono): void {
   app.delete('/api/admin/gemini-oauth/:id', (c) => {
     removeGeminiOAuthAccount(c.req.param('id'));
     return c.json({ ok: true });
+  });
+
+  app.post('/api/admin/gemini-oauth/start', async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        clientId?: string;
+        clientSecret?: string;
+        label?: string;
+      };
+      const origin = new URL(c.req.url).origin;
+      const result = startGeminiOAuthFlow({
+        origin,
+        clientId: body.clientId,
+        clientSecret: body.clientSecret,
+        label: body.label,
+      });
+      return c.json(result);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Failed to start OAuth flow.' },
+        400,
+      );
+    }
+  });
+
+  app.get('/api/admin/gemini-oauth/callback', async (c) => {
+    const code = c.req.query('code');
+    const state = c.req.query('state');
+    const errParam = c.req.query('error');
+
+    if (errParam) {
+      return c.html(
+        `<html><body style="font-family:sans-serif;background:#0b0e14;color:#e6edf7;padding:32px"><h2>Google Sign-In Cancelled</h2><p>${errParam}</p></body></html>`,
+        400,
+      );
+    }
+    if (!code) {
+      return c.html(
+        '<html><body style="font-family:sans-serif;background:#0b0e14;color:#e6edf7;padding:32px"><h2>Missing code parameter</h2></body></html>',
+        400,
+      );
+    }
+
+    try {
+      const result = await completeGeminiOAuthFlow({ input: code, state });
+      return c.html(
+        `<html><body style="font-family:sans-serif;background:#0b0e14;color:#e6edf7;padding:32px">
+          <h2 style="color:#34d399">Connected: ${result.label}</h2>
+          <p>Your Google account has been added to AngTropek. You can close this tab and return to the dashboard.</p>
+          <script>if (window.opener) { try { window.opener.postMessage({ type: 'angtropek-oauth-done' }, '*'); } catch {} }</script>
+        </body></html>`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Token exchange failed.';
+      return c.html(
+        `<html><body style="font-family:sans-serif;background:#0b0e14;color:#e6edf7;padding:32px">
+          <h2 style="color:#f87171">OAuth Exchange Failed</h2>
+          <p>${msg}</p>
+          <p>You can copy the full URL from your browser address bar and paste it into the dashboard form.</p>
+        </body></html>`,
+        400,
+      );
+    }
+  });
+
+  app.post('/api/admin/gemini-oauth/exchange', async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        input?: string;
+        state?: string;
+        label?: string;
+        clientId?: string;
+        clientSecret?: string;
+      };
+      if (!body.input?.trim()) {
+        return c.json({ error: 'Paste a callback URL, auth code, or JSON.' }, 400);
+      }
+      const result = await completeGeminiOAuthFlow({
+        input: body.input,
+        state: body.state,
+        label: body.label,
+        clientId: body.clientId,
+        clientSecret: body.clientSecret,
+      });
+      return c.json(result);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'OAuth exchange failed.' },
+        400,
+      );
+    }
   });
 }

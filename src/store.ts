@@ -31,6 +31,10 @@ export interface StoredOAuthAccount {
 export interface StoredConfig {
   port: number;
   gatewayKeys: string[];
+  oauthClient?: {
+    clientId: string;
+    clientSecret?: string;
+  };
   providers: {
     gemini: StoredProviderKey[];
     aistudio: StoredProviderKey[];
@@ -93,6 +97,14 @@ export function readStoredConfig(
         Array.isArray(parsed.gatewayKeys) && parsed.gatewayKeys.length > 0
           ? parsed.gatewayKeys
           : defaults.gatewayKeys,
+      oauthClient: parsed.oauthClient?.clientId
+        ? {
+            clientId: parsed.oauthClient.clientId,
+            ...(parsed.oauthClient.clientSecret
+              ? { clientSecret: parsed.oauthClient.clientSecret }
+              : {}),
+          }
+        : undefined,
       providers: {
         gemini: Array.isArray(parsed.providers?.gemini)
           ? parsed.providers!.gemini

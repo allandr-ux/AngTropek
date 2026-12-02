@@ -3,12 +3,15 @@
  * Provides access to Google's separate Gemini CLI free quota alongside AI Studio API keys.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   addGeminiOAuthAccount,
+  readStoredConfig,
   updateGeminiOAuthAccount,
+  writeStoredConfig,
   type StoredOAuthAccount,
 } from './store.js';
 
@@ -252,4 +255,260 @@ export function unwrapCodeAssistStream(
       reader.cancel().catch(() => undefined);
     },
   });
+}
+
+interface PendingOAuthFlow {
+  codeVerifier: string;
+  clientId: string;
+  clientSecret?: string;
+  redirectUri: string;
+  label?: string;
+  createdAt: number;
+}
+
+const pendingOAuthFlows = new Map<string, PendingOAuthFlow>();
+
+function toBase64Url(buf: Buffer): string {
+  return buf
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+/**
+ * Resolves OAuth client credentials from explicit input, env vars, or stored config/accounts.
+ */
+export function resolveOAuthClientCredentials(
+  explicitClientId?: string,
+  explicitClientSecret?: string,
+): { clientId?: string; clientSecret?: string } {
+  const stored = readStoredConfig();
+  const fromAccount = stored.providers.geminiOAuth.find((a) => a.clientId);
+  const clientId =
+    explicitClientId?.trim() ||
+    process.env.GEMINI_OAUTH_CLIENT_ID?.trim() ||
+    stored.oauthClient?.clientId ||
+    fromAccount?.clientId;
+  const clientSecret =
+    explicitClientSecret?.trim() ||
+    process.env.GEMINI_OAUTH_CLIENT_SECRET?.trim() ||
+    stored.oauthClient?.clientSecret ||
+    fromAccount?.clientSecret;
+  return { clientId, clientSecret };
+}
+
+/**
+ * Starts a PKCE Google OAuth2 flow for adding another Gemini account.
+ */
+export function startGeminiOAuthFlow(options: {
+  origin: string;
+  clientId?: string;
+  clientSecret?: string;
+  label?: string;
+}): { authUrl: string; state: string; redirectUri: string } {
+  const resolved = resolveOAuthClientCredentials(
+    options.clientId,
+    options.clientSecret,
+  );
+  if (!resolved.clientId) {
+    throw new Error(
+      'Google OAuth Client ID is required. Enter a Client ID or set GEMINI_OAUTH_CLIENT_ID.',
+    );
+  }
+
+  // Persist client credentials for future account logins
+  const stored = readStoredConfig();
+  stored.oauthClient = {
+    clientId: resolved.clientId,
+    ...(resolved.clientSecret ? { clientSecret: resolved.clientSecret } : {}),
+  };
+  writeStoredConfig(stored);
+
+  const state = toBase64Url(crypto.randomBytes(16));
+  const codeVerifier = toBase64Url(crypto.randomBytes(32));
+  const codeChallenge = toBase64Url(
+    crypto.createHash('sha256').update(codeVerifier).digest(),
+  );
+  const redirectUri = `${options.origin.replace(/\/+$/, '')}/api/admin/gemini-oauth/callback`;
+
+  pendingOAuthFlows.set(state, {
+    codeVerifier,
+    clientId: resolved.clientId,
+    clientSecret: resolved.clientSecret,
+    redirectUri,
+    label: options.label?.trim() || undefined,
+    createdAt: Date.now(),
+  });
+
+  // Prune flows older than 15 minutes
+  for (const [k, v] of pendingOAuthFlows.entries()) {
+    if (Date.now() - v.createdAt > 15 * 60_000) {
+      pendingOAuthFlows.delete(k);
+    }
+  }
+
+  const params = new URLSearchParams({
+    client_id: resolved.clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope:
+      'https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email',
+    access_type: 'offline',
+    prompt: 'consent',
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256',
+    state,
+  });
+
+  return {
+    authUrl: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+    state,
+    redirectUri,
+  };
+}
+
+function parsePastedAuthInput(input: string): {
+  rawCreds?: RawGeminiCliCreds;
+  code?: string;
+  state?: string;
+} {
+  const trimmed = input.trim();
+  if (trimmed.startsWith('{')) {
+    return { rawCreds: JSON.parse(trimmed) as RawGeminiCliCreds };
+  }
+
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    const url = new URL(trimmed);
+    return {
+      code: url.searchParams.get('code') || undefined,
+      state: url.searchParams.get('state') || undefined,
+    };
+  }
+
+  if (trimmed.includes('code=')) {
+    const query = trimmed.startsWith('?') ? trimmed.slice(1) : trimmed;
+    const params = new URLSearchParams(query);
+    return {
+      code: params.get('code') || undefined,
+      state: params.get('state') || undefined,
+    };
+  }
+
+  return { code: trimmed };
+}
+
+/**
+ * Completes an OAuth flow from a callback URL, raw authorization code, or pasted JSON.
+ */
+export async function completeGeminiOAuthFlow(options: {
+  input: string;
+  state?: string;
+  label?: string;
+  clientId?: string;
+  clientSecret?: string;
+}): Promise<{ ok: boolean; label: string }> {
+  const parsed = parsePastedAuthInput(options.input);
+
+  if (parsed.rawCreds) {
+    if (!parsed.rawCreds.refresh_token && !parsed.rawCreds.access_token) {
+      throw new Error('Pasted JSON must include refresh_token or access_token.');
+    }
+    const label = options.label?.trim() || 'gemini-oauth';
+    addGeminiOAuthAccount({
+      label,
+      accessToken: parsed.rawCreds.access_token || '',
+      refreshToken: parsed.rawCreds.refresh_token || '',
+      expiryDate: parsed.rawCreds.expiry_date,
+      clientId: parsed.rawCreds.client_id || options.clientId,
+      clientSecret: parsed.rawCreds.client_secret || options.clientSecret,
+      projectId: parsed.rawCreds.project_id,
+    });
+    return { ok: true, label };
+  }
+
+  const code = parsed.code;
+  if (!code) {
+    throw new Error('Could not find an authorization code in the pasted input.');
+  }
+
+  const stateKey = options.state || parsed.state;
+  const pending = stateKey ? pendingOAuthFlows.get(stateKey) : undefined;
+  if (stateKey && pending) {
+    pendingOAuthFlows.delete(stateKey);
+  }
+
+  const creds = resolveOAuthClientCredentials(
+    pending?.clientId || options.clientId,
+    pending?.clientSecret || options.clientSecret,
+  );
+  if (!creds.clientId) {
+    throw new Error('OAuth Client ID is missing for token exchange.');
+  }
+
+  const tokenParams = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    client_id: creds.clientId,
+    redirect_uri: pending?.redirectUri || 'http://localhost',
+  });
+  if (creds.clientSecret) {
+    tokenParams.set('client_secret', creds.clientSecret);
+  }
+  if (pending?.codeVerifier) {
+    tokenParams.set('code_verifier', pending.codeVerifier);
+  }
+
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: tokenParams.toString(),
+  });
+
+  if (!tokenRes.ok) {
+    const errText = await tokenRes.text();
+    throw new Error(`Token exchange failed (${tokenRes.status}): ${errText}`);
+  }
+
+  const tokenData = (await tokenRes.json()) as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+  };
+
+  if (!tokenData.access_token && !tokenData.refresh_token) {
+    throw new Error('Google did not return access_token or refresh_token.');
+  }
+
+  // Try to fetch user email for a clear account label
+  let emailLabel: string | undefined;
+  if (tokenData.access_token) {
+    try {
+      const userRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+        headers: { authorization: `Bearer ${tokenData.access_token}` },
+      });
+      if (userRes.ok) {
+        const userJson = (await userRes.json()) as { email?: string };
+        emailLabel = userJson.email;
+      }
+    } catch {
+      // Optional label lookup
+    }
+  }
+
+  const finalLabel =
+    options.label?.trim() || pending?.label || emailLabel || 'gemini-oauth';
+
+  addGeminiOAuthAccount({
+    label: finalLabel,
+    accessToken: tokenData.access_token || '',
+    refreshToken: tokenData.refresh_token || '',
+    expiryDate: tokenData.expires_in
+      ? Date.now() + tokenData.expires_in * 1000
+      : undefined,
+    clientId: creds.clientId,
+    clientSecret: creds.clientSecret,
+  });
+
+  return { ok: true, label: finalLabel };
 }
