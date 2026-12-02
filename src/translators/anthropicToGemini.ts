@@ -271,10 +271,15 @@ export function anthropicToGeminiRequest(
     generationConfig.stopSequences = req.stop_sequences;
   }
   if (req.thinking?.type === 'enabled') {
+    const rawBudget = req.thinking.budget_tokens;
+    const clampedBudget =
+      typeof rawBudget === 'number'
+        ? Math.min(24576, Math.max(512, Math.trunc(rawBudget)))
+        : undefined;
     generationConfig.thinkingConfig = {
       includeThoughts: true,
-      ...(typeof req.thinking.budget_tokens === 'number'
-        ? { thinkingBudget: req.thinking.budget_tokens }
+      ...(typeof clampedBudget === 'number'
+        ? { thinkingBudget: clampedBudget }
         : {}),
     };
   }

@@ -218,6 +218,17 @@ test('anthropicToGeminiRequest converts system, tools, tool_use, and tool_result
       },
     ],
   });
+
+  const clampedReq = anthropicToGeminiRequest({
+    model: 'claude-sonnet-4-5',
+    thinking: { type: 'enabled', budget_tokens: 31999 },
+    messages: [{ role: 'user', content: 'think' }],
+  });
+  assert.deepEqual(
+    (clampedReq.generationConfig as { thinkingConfig: { thinkingBudget: number } })
+      .thinkingConfig.thinkingBudget,
+    24576,
+  );
 });
 
 test('geminiToAnthropicResponse translates text and tool calls', () => {
